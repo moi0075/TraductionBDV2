@@ -1,0 +1,533 @@
+"""
+Main manga translation pipeline with professional architecture.
+"""
+
+import logging
+import time
+from typing import List, Dict, Optional, Any
+from pathlib import Path
+import concurrent.futures
+from dataclasses import dataclass
+
+import numpy as np
+from PIL import Image
+
+from .config import ApplicationConfig
+from .models import ProcessingResult, ChapterResult, TextCluster, TranslationResult
+from .core import OCRService, TranslationService, ImageProcessor, FileManager
+from .core.translation_service import OllamaTranslationService
+from .exceptions import MangaTranslationError, OCRError, TranslationError, ImageProcessingError
+
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class PipelineStats:
+    """Statistics for pipeline execution."""
+    total_pages: int = 0
+    successful_pages: int = 0
+    failed_pages: int = 0
+    total_processing_time: float = 0.0
+    average_time_per_page: float = 0.0
+    total_text_regions: int = 0
+    total_clusters: int = 0
+
+
+class MangaTranslationPipeline:
+    """
+    Professional manga translation pipeline with comprehensive error handling.
+    
+    Features:
+    - Modular service architecture
+    - Comprehensive error handling and recovery
+    - Progress tracking and statistics
+    - Configurable parallel processing
+    - Detailed logging and monitoring
+    - Graceful degradation on failures
+    """
+    
+    def __init__(self, config: ApplicationConfig):
+        self.config = config
+        self.stats = PipelineStats()
+        
+        # Initialize services
+        self.ocr_service = OCRService(
+            config.ocr,
+            enable_caching=config.enable_caching,
+            cache_dir=config.paths.temp_dir / "ocr_cache"
+        )
+        
+        self.translation_service = OllamaTranslationService(
+            config.translation,
+            enable_caching=config.enable_caching,
+            cache_dir=config.paths.temp_dir / "translation_cache"
+        )
+        
+        self.image_processor = ImageProcessor(config.image_processing)
+        
+        self.file_manager = FileManager(config.paths.base_input_dir.parent)
+        
+        logger.info("MangaTranslationPipeline initialized")
+    
+    def _setup_output_directories(self) -> None:
+        """Setup required output directories."""
+        try:
+            self.config.ensure_directories()
+            
+            # Plus besoin de nettoyer les dossiers temporaires (traitement en mémoire)
+            
+            logger.info("Output directories setup completed")
+        
+        except Exception as e:
+            logger.error(f"Failed to setup output directories: {e}")
+            raise MangaTranslationError(f"Directory setup failed: {e}")
+    
+    def _process_single_page(self, image_path: Path) -> ProcessingResult:
+        """
+        Process a single manga page through the complete pipeline.
+        
+        Args:
+            image_path: Path to the manga page image
+            
+        Returns:
+            Processing result with success/failure information
+        """
+        page_start_time = time.time()
+        
+        try:
+            logger.info(f"Processing page: {image_path.name}")
+            
+            # Step 1: Load image and perform OCR
+            image_array, scale_factor = self.image_processor.load_image_as_numpy(
+                image_path, 
+                self.config.image_processing.max_image_size
+            )
+            
+            clusters = self.ocr_service.process_image(
+                image_array,
+                self.config.image_processing.cluster_margin_factor
+            )
+            
+            print(f"🔍 OCR DÉTECTÉ {len(clusters)} CLUSTERS dans {image_path.name}")
+            
+            if not clusters:
+                print(f"❌ AUCUN TEXTE DÉTECTÉ dans {image_path.name}")
+                logger.warning(f"No text detected in {image_path.name}")
+                # Copy original image to output
+                output_path = self._get_output_path(image_path)
+                self.file_manager.safe_copy_file(image_path, output_path)
+                
+                processing_time = time.time() - page_start_time
+                return ProcessingResult(
+                    image_path=image_path,
+                    text_clusters=[],
+                    translations={},
+                    processing_time=processing_time,
+                    success=True,
+                    error_message="No text detected"
+                )
+            
+            # Step 2: Extract text region crops (in memory)
+            cropped_images = self.image_processor.extract_text_region_crops(
+                image_array, clusters
+            )
+            
+            # Step 3: Generate text removal patches (in memory)
+            patch_images = self.image_processor.generate_text_removal_patches_memory(
+                cropped_images
+            )
+            
+            # Step 4: Translate text clusters
+            translations = self._translate_clusters(clusters)
+            
+            # Step 5: Generate text overlays (in memory)
+            print(f"🎨 GÉNÉRATION DES OVERLAYS POUR {len(clusters)} CLUSTERS")
+            font_path = self.config.get_font_path()
+            print(f"📝 POLICE UTILISÉE: {font_path}")
+            overlay_images = self.image_processor.generate_text_overlays_memory(
+                patch_images, clusters, translations, font_path,
+                font_size=self.config.image_processing.text_overlay_font_size,
+                margin=self.config.image_processing.text_overlay_margin
+            )
+            print(f"✅ {len(overlay_images)} OVERLAYS GÉNÉRÉS")
+            
+            # Step 6: Composite final image (in memory)
+            print(f"🖼️ COMPOSITION FINALE AVEC {len(overlay_images)} OVERLAYS")
+            final_image_array = self.image_processor.composite_final_image_memory(
+                image_array, clusters, overlay_images, translations
+            )
+            print(f"✅ IMAGE FINALE COMPOSÉE")
+            
+            # Step 7: Save final result
+            final_image_path = self._save_final_image(final_image_array, image_path)
+            
+            processing_time = time.time() - page_start_time
+            
+            # Update statistics
+            self.stats.total_text_regions += sum(len(cluster.text_regions) for cluster in clusters)
+            self.stats.total_clusters += len(clusters)
+            
+            logger.info(f"Successfully processed {image_path.name} in {processing_time:.2f}s")
+            
+            return ProcessingResult(
+                image_path=image_path,
+                text_clusters=clusters,
+                translations=translations,
+                processing_time=processing_time,
+                success=True
+            )
+        
+        except Exception as e:
+            processing_time = time.time() - page_start_time
+            logger.error(f"Failed to process {image_path.name}: {e}")
+            
+            return ProcessingResult(
+                image_path=image_path,
+                text_clusters=[],
+                translations={},
+                processing_time=processing_time,
+                success=False,
+                error_message=str(e)
+            )
+    
+    def _translate_clusters(self, clusters: List[TextCluster]) -> Dict[int, TranslationResult]:
+        """Translate text from all clusters."""
+        if not clusters:
+            print("❌ AUCUN CLUSTER À TRADUIRE")
+            return {}
+        
+        print(f"🔤 TRADUCTION DE {len(clusters)} CLUSTERS:")
+        for cluster in clusters:
+            print(f"  - Cluster {cluster.cluster_id}: '{cluster.combined_text}'")
+        
+        try:
+            # Extract texts from clusters
+            texts = [cluster.combined_text for cluster in clusters]
+            
+            # Perform batch translation
+            translation_results = self.translation_service.translate_batch(
+                texts,
+                self.config.translation.source_language,
+                self.config.translation.target_language
+            )
+            
+            print(f"✅ TRADUCTIONS REÇUES: {len(translation_results)} résultats")
+            
+            # Map results back to cluster IDs
+            translations = {}
+            for cluster, result in zip(clusters, translation_results):
+                translations[cluster.cluster_id] = result
+                print(f"📝 CLUSTER {cluster.cluster_id} TRADUIT: '{result.translated_text}'")
+            
+            return translations
+        
+        except TranslationError as e:
+            print(f"❌ ERREUR TRADUCTION: {e}")
+            logger.error(f"Translation failed: {e}")
+            # Return empty translations to continue processing
+            return {}
+        except Exception as e:
+            print(f"❌ ERREUR INATTENDUE: {e}")
+            logger.error(f"Unexpected error during translation: {e}")
+            return {}
+    
+    def _generate_text_overlays(self, clusters: List[TextCluster], translations: Dict[int, TranslationResult],
+                               patch_paths: List[Path], output_dir: Path) -> List[Path]:
+        """Generate text overlay images for each cluster."""
+        overlay_paths = []
+        font_path = self.config.get_font_path()
+        
+        for cluster in clusters:
+            try:
+                # Find corresponding patch file
+                patch_file = None
+                for patch_path in patch_paths:
+                    if f"cluster_{cluster.cluster_id}" in patch_path.name:
+                        patch_file = patch_path
+                        break
+                
+                if not patch_file or not patch_file.exists():
+                    logger.warning(f"No patch file found for cluster {cluster.cluster_id}")
+                    continue
+                
+                # Get translation text
+                translation = translations.get(cluster.cluster_id)
+                if not translation:
+                    logger.warning(f"No translation found for cluster {cluster.cluster_id}")
+                    continue
+                
+                text = translation.translated_text
+                
+                # Determine text color based on patch brightness
+                brightness = self.image_processor.calculate_average_brightness(patch_file)
+                text_color = (0, 0, 0) if brightness > 127 else (255, 255, 255)
+                
+                # Generate text overlay
+                output_path = output_dir / patch_file.name
+                self.image_processor.draw_text_on_image(
+                    image_path=patch_file,
+                    text=text,
+                    font_path=font_path,
+                    output_path=output_path,
+                    font_size=self.config.image_processing.text_overlay_font_size,
+                    margin=self.config.image_processing.text_overlay_margin,
+                    text_color=text_color
+                )
+                
+                overlay_paths.append(output_path)
+            
+            except Exception as e:
+                logger.error(f"Failed to generate overlay for cluster {cluster.cluster_id}: {e}")
+                continue
+        
+        return overlay_paths
+
+    def _save_final_image(self, image_array: np.ndarray, original_image_path: Path) -> Path:
+        """
+        Save the final processed image array to disk.
+        
+        Args:
+            image_array: Final processed image as numpy array
+            original_image_path: Path to original image (for determining output path)
+            
+        Returns:
+            Path to saved final image
+        """
+        try:
+            # Calculate output path (same logic as before)
+            try:
+                rel_path = original_image_path.relative_to(self.config.paths.base_input_dir)
+            except ValueError:
+                # If input is not under base input dir, use filename only
+                rel_path = Path(original_image_path.name)
+            
+            # Créer le dossier translated_chapter s'il n'existe pas
+            translated_chapter_dir = self.config.paths.base_output_dir / "translated_chapter"
+            translated_chapter_dir.mkdir(parents=True, exist_ok=True)
+            
+            # Change extension to PNG and place in translated_chapter directory
+            output_path = translated_chapter_dir / rel_path.with_suffix('.png')
+            
+            # Ensure output directory exists (pour les sous-dossiers manga/chapitre)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            
+            # Sauvegarde incrémentale : remplace seulement l'image actuelle
+            
+            # Convert numpy array to PIL Image and save
+            pil_image = Image.fromarray(image_array)
+            pil_image.save(output_path, 'PNG', optimize=True)
+            
+            logger.debug(f"Saved final image: {output_path}")
+            return output_path
+            
+        except Exception as e:
+            logger.error(f"Failed to save final image: {e}")
+            raise ImageProcessingError(f"Final image save failed: {e}")
+    
+    def _composite_final_image(self, original_image_path: Path, clusters: List[TextCluster],
+                             overlay_paths: List[Path], translations: Dict[int, TranslationResult]) -> Path:
+        """Composite the final translated image."""
+        output_path = self._get_output_path(original_image_path)
+        
+        try:
+            # Start with a copy of the original image
+            current_image = self.file_manager.safe_copy_file(original_image_path, output_path)
+            
+            # Paste each text overlay at the appropriate position
+            for cluster in clusters:
+                try:
+                    # Find corresponding overlay
+                    overlay_file = None
+                    for overlay_path in overlay_paths:
+                        if f"cluster_{cluster.cluster_id}" in overlay_path.name:
+                            overlay_file = overlay_path
+                            break
+                    
+                    if not overlay_file or not overlay_file.exists():
+                        continue
+                    
+                    # Get cluster position
+                    x_min, y_min, x_max, y_max = cluster.bounding_box
+                    
+                    # Paste overlay
+                    self.image_processor.paste_image_on_image(
+                        base_image_path=current_image,
+                        overlay_image_path=overlay_file,
+                        x=int(x_min),
+                        y=int(y_min),
+                        output_path=current_image
+                    )
+                
+                except Exception as e:
+                    logger.error(f"Failed to paste overlay for cluster {cluster.cluster_id}: {e}")
+                    continue
+            
+            return current_image
+        
+        except Exception as e:
+            logger.error(f"Failed to composite final image: {e}")
+            # Fallback: copy original image
+            return self.file_manager.safe_copy_file(original_image_path, output_path)
+    
+    def _get_output_path(self, input_path: Path) -> Path:
+        """Generate output path for a processed image."""
+        # Convert input path to relative path from input directory
+        try:
+            rel_path = input_path.relative_to(self.config.paths.base_input_dir)
+        except ValueError:
+            # If input is not under base input dir, use filename only
+            rel_path = Path(input_path.name)
+        
+        # Change extension to PNG and place in translated_chapter directory
+        output_path = self.config.paths.base_output_dir / "translated_chapter" / rel_path.with_suffix('.png')
+        
+        return output_path
+    
+    def process_chapter(self, chapter_path: Path, image_files: List[Path]) -> ChapterResult:
+        """
+        Process an entire chapter (collection of pages).
+        
+        Args:
+            chapter_path: Path to the chapter directory
+            image_files: List of image files in the chapter
+            
+        Returns:
+            Chapter processing result
+        """
+        chapter_start_time = time.time()
+        
+        logger.info(f"Processing chapter: {chapter_path.name} ({len(image_files)} pages)")
+        
+        # Setup output directories
+        self._setup_output_directories()
+        
+        page_results = []
+        
+        if self.config.parallel_processing and len(image_files) > 1:
+            # Parallel processing
+            with concurrent.futures.ThreadPoolExecutor(max_workers=self.config.max_workers) as executor:
+                future_to_path = {executor.submit(self._process_single_page, img_path): img_path 
+                                 for img_path in image_files}
+                
+                for future in concurrent.futures.as_completed(future_to_path):
+                    result = future.result()
+                    page_results.append(result)
+        else:
+            # Sequential processing
+            for image_file in image_files:
+                result = self._process_single_page(image_file)
+                page_results.append(result)
+        
+        # Sort results by original order
+        page_results.sort(key=lambda r: str(r.image_path))
+        
+        # Generate CBZ file (optionnel - créé à la demande)
+        cbz_path = None
+        
+        # Calculate statistics
+        successful_pages = sum(1 for r in page_results if r.success)
+        total_time = time.time() - chapter_start_time
+        
+        # Update global statistics
+        self.stats.total_pages += len(page_results)
+        self.stats.successful_pages += successful_pages
+        self.stats.failed_pages += len(page_results) - successful_pages
+        self.stats.total_processing_time += total_time
+        
+        logger.info(f"Chapter {chapter_path.name} completed: {successful_pages}/{len(page_results)} pages successful in {total_time:.2f}s")
+        
+        return ChapterResult(
+            chapter_name=chapter_path.name,
+            chapter_path=chapter_path,
+            pages=page_results,
+            cbz_path=cbz_path,
+            total_processing_time=total_time
+        )
+    
+    def _create_chapter_cbz(self, chapter_path: Path, page_results: List[ProcessingResult]) -> Optional[Path]:
+        """Create CBZ file for the chapter."""
+        try:
+            # Get output directory for translated images
+            translated_dir = self.config.paths.base_output_dir / "translated_chapter"
+            chapter_translated_dir = translated_dir / chapter_path.name
+            
+            if not chapter_translated_dir.exists() or not any(chapter_translated_dir.iterdir()):
+                logger.warning(f"No translated images found for chapter {chapter_path.name}")
+                return None
+            
+            # Create CBZ output path
+            cbz_output_dir = self.config.paths.base_output_dir / "cbz_output" / chapter_path.parent.name
+            cbz_path = cbz_output_dir / f"{chapter_path.name}.cbz"
+            
+            # Create CBZ file
+            return self.file_manager.create_cbz_archive(
+                source_directory=chapter_translated_dir,
+                output_path=cbz_path
+            )
+        
+        except Exception as e:
+            logger.error(f"Failed to create CBZ for chapter {chapter_path.name}: {e}")
+            return None
+    
+    def process_manga_series(self, series_name: Optional[str] = None) -> List[ChapterResult]:
+        """
+        Process an entire manga series or all series in the input directory.
+        
+        Args:
+            series_name: Specific series name to process (None = process all)
+            
+        Returns:
+            List of chapter results
+        """
+        logger.info("Starting manga series processing")
+        
+        # Reset statistics
+        self.stats = PipelineStats()
+        
+        chapter_results = []
+        
+        try:
+            for chapter_path, image_files in self.file_manager.iterate_manga_structure(self.config.paths.base_input_dir):
+                # Filter by series name if specified
+                if series_name and chapter_path.parent.name != series_name:
+                    continue
+                
+                try:
+                    result = self.process_chapter(chapter_path, image_files)
+                    chapter_results.append(result)
+                except Exception as e:
+                    logger.error(f"Failed to process chapter {chapter_path}: {e}")
+                    continue
+            
+            # Calculate final statistics
+            if self.stats.total_pages > 0:
+                self.stats.average_time_per_page = self.stats.total_processing_time / self.stats.total_pages
+            
+            logger.info(f"Manga processing completed: {len(chapter_results)} chapters processed")
+            self._log_final_statistics()
+            
+            return chapter_results
+        
+        except Exception as e:
+            logger.error(f"Manga series processing failed: {e}")
+            raise MangaTranslationError(f"Series processing failed: {e}")
+    
+    def _log_final_statistics(self) -> None:
+        """Log final processing statistics."""
+        stats = self.stats
+        
+        logger.info("=== PROCESSING STATISTICS ===")
+        logger.info(f"Total pages: {stats.total_pages}")
+        logger.info(f"Successful pages: {stats.successful_pages}")
+        logger.info(f"Failed pages: {stats.failed_pages}")
+        logger.info(f"Success rate: {(stats.successful_pages / max(stats.total_pages, 1)) * 100:.1f}%")
+        logger.info(f"Total processing time: {stats.total_processing_time:.2f}s")
+        logger.info(f"Average time per page: {stats.average_time_per_page:.2f}s")
+        logger.info(f"Total text regions: {stats.total_text_regions}")
+        logger.info(f"Total text clusters: {stats.total_clusters}")
+        logger.info("=============================")
+    
+    def get_statistics(self) -> PipelineStats:
+        """Get current processing statistics."""
+        return self.stats

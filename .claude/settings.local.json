@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m pip:*)",
+      "Bash(rmdir:*)",
+      "Bash(rm:*)",
+      "Bash(mv:*)",
+      "Bash(python:*)",
+      "Bash(pip install:*)",
+      "Bash(grep:*)",
+      "Bash(dir \"outputs\\translated_chapter\\records-of-the-swordsman-scholar\\chapitre_100\"\" /B)",
+      "Bash(del gui_app.py gui_modern.py gui_ultra_modern.py)",
+      "Bash(timeout:*)",
+      "Bash(cp:*)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}

@@ -1,0 +1,1102 @@
+#!/usr/bin/env python3
+"""
+Interface graphique avec menu hiérarchique et sélection en cascade.
+Arbre déployable : Manga → Chapitres → Images avec sélection cascade.
+"""
+
+import tkinter as tk
+from tkinter import ttk
+
+import sys
+import threading
+import time
+from pathlib import Path
+from tkinter import filedialog, messagebox
+import datetime
+
+# Add src to path
+sys.path.insert(0, str(Path(__file__).parent / "src"))
+
+from src.config import ApplicationConfig
+from src.pipeline import MangaTranslationPipeline
+
+class HierarchicalMangaTranslator:
+    def __init__(self):
+        self.root = tk.Tk()
+        self.setup_window()
+        self.setup_variables()
+        self.setup_ui()
+        self.setup_pipeline()
+        
+    def setup_window(self):
+        """Configure la fenêtre principale."""
+        self.root.title("🎌 Manga Translator Pro - Menu Hiérarchique")
+        self.root.geometry("1400x900")
+        self.root.minsize(1300, 800)
+        self.root.configure(bg='#2b2b2b')
+        
+        # Style pour thème sombre
+        self.style = ttk.Style()
+        self.style.theme_use('clam')
+        
+        # Couleurs sombres
+        self.colors = {
+            'bg_primary': '#2b2b2b',
+            'bg_secondary': '#3d3d3d',
+            'bg_tertiary': '#4d4d4d',
+            'accent_blue': '#0078d4',
+            'accent_green': '#16a085',
+            'accent_red': '#e74c3c',
+            'text_primary': '#ffffff',
+            'text_secondary': '#b0b0b0',
+        }
+        
+        # Configuration du style sombre
+        self.configure_dark_style()
+        
+    def configure_dark_style(self):
+        """Configure le style sombre pour tous les widgets."""
+        self.style.configure('Dark.TFrame', background=self.colors['bg_secondary'])
+        self.style.configure('Dark.TLabel', background=self.colors['bg_secondary'], 
+                           foreground=self.colors['text_primary'], font=('Segoe UI', 10))
+        self.style.configure('Title.TLabel', background=self.colors['bg_primary'],
+                           foreground=self.colors['text_primary'], font=('Segoe UI', 18, 'bold'))
+        self.style.configure('Header.TLabel', background=self.colors['bg_secondary'],
+                           foreground=self.colors['text_primary'], font=('Segoe UI', 12, 'bold'))
+        self.style.configure('Dark.TButton', background=self.colors['accent_blue'],
+                           foreground='white', font=('Segoe UI', 10, 'bold'))
+        self.style.configure('Success.TButton', background=self.colors['accent_green'],
+                           foreground='white', font=('Segoe UI', 10, 'bold'))
+        self.style.configure('Danger.TButton', background=self.colors['accent_red'],
+                           foreground='white', font=('Segoe UI', 10, 'bold'))
+        
+        # TreeView sombre
+        self.style.configure('Dark.Treeview', background=self.colors['bg_tertiary'],
+                           foreground=self.colors['text_primary'], 
+                           fieldbackground=self.colors['bg_tertiary'],
+                           borderwidth=0, font=('Segoe UI', 10))
+        self.style.configure('Dark.Treeview.Heading', background=self.colors['bg_secondary'],
+                           foreground=self.colors['text_primary'], font=('Segoe UI', 11, 'bold'))
+        
+    def setup_variables(self):
+        """Initialise les variables."""
+        self.input_dir = tk.StringVar(value="inputs/scans")
+        self.output_dir = tk.StringVar(value="outputs")
+        self.processing = False
+        self.progress_var = tk.DoubleVar()
+        self.status_var = tk.StringVar(value="Prêt - Sélection hiérarchique en cascade")
+        
+        # Stockage hiérarchique
+        self.tree_data = {}  # Structure: manga -> chapitres -> images
+        self.selection_count = {"manga": 0, "chapitres": 0, "images": 0}
+        
+    def setup_ui(self):
+        """Crée l'interface utilisateur hiérarchique."""
+        # Notebook pour les onglets
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill="both", expand=True, padx=15, pady=15)
+        
+        # Onglet 1: Traduction
+        self.create_translation_tab()
+        
+        # Onglet 2: Conversion CBZ
+        self.create_cbz_tab()
+    
+    def create_translation_tab(self):
+        """Crée l'onglet de traduction."""
+        translation_frame = ttk.Frame(self.notebook, style='Dark.TFrame')
+        self.notebook.add(translation_frame, text="🎌 Traduction")
+        
+        # Header
+        self.create_header(translation_frame)
+        
+        # Configuration (source + output)
+        self.create_config_section(translation_frame)
+        
+        # Zone principale avec arbre hiérarchique (sélection cascade uniquement)
+        self.create_hierarchical_section(translation_frame)
+        
+        # Contrôles et aperçu
+        self.create_controls_section(translation_frame)
+        
+        # Progress
+        self.create_progress_section(translation_frame)
+        
+    def create_cbz_tab(self):
+        """Crée l'onglet de conversion CBZ."""
+        cbz_frame = ttk.Frame(self.notebook, style='Dark.TFrame')
+        self.notebook.add(cbz_frame, text="📦 Conversion CBZ")
+        
+        # Variables pour CBZ
+        self.cbz_input_dir = tk.StringVar(value="outputs/translated_chapter")
+        self.cbz_output_dir = tk.StringVar(value="outputs/cbz_output")
+        self.cbz_processing = False
+        self.cbz_progress_var = tk.DoubleVar()
+        self.cbz_status_var = tk.StringVar(value="Prêt - Conversion d'images en CBZ")
+        
+        # Header CBZ
+        self.create_cbz_header(cbz_frame)
+        
+        # Configuration CBZ
+        self.create_cbz_config_section(cbz_frame)
+        
+        # Aperçu structure
+        self.create_cbz_preview_section(cbz_frame)
+        
+        # Contrôles CBZ
+        self.create_cbz_controls_section(cbz_frame)
+        
+        # Progress CBZ
+        self.create_cbz_progress_section(cbz_frame)
+        
+    def create_cbz_header(self, parent):
+        """Crée l'en-tête de l'onglet CBZ."""
+        header_frame = ttk.Frame(parent, style='Dark.TFrame')
+        header_frame.pack(fill="x", pady=(15, 20))
+        
+        title_label = ttk.Label(header_frame, text="📦 Conversion CBZ - Images → Archives CBZ", 
+                              style='Title.TLabel')
+        title_label.pack(side="left")
+        
+        version_label = ttk.Label(header_frame, text="v2.0 - Conversion par Chapitre", 
+                                style='Dark.TLabel', foreground=self.colors['accent_blue'])
+        version_label.pack(side="right")
+        
+    def create_cbz_config_section(self, parent):
+        """Crée la section de configuration CBZ."""
+        config_frame = ttk.LabelFrame(parent, text="📁 Configuration CBZ", 
+                                    style='Dark.TFrame', padding=15)
+        config_frame.pack(fill="x", pady=(0, 15))
+        
+        # Input directory (images traduites)
+        input_frame = ttk.Frame(config_frame, style='Dark.TFrame')
+        input_frame.pack(fill="x", pady=(0, 10))
+        
+        ttk.Label(input_frame, text="📂 Dossier Images Traduites:", 
+                 style='Header.TLabel').pack(side="left", padx=(0, 10))
+        
+        self.cbz_input_entry = ttk.Entry(input_frame, textvariable=self.cbz_input_dir, 
+                                       font=('Consolas', 11), width=40)
+        self.cbz_input_entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        
+        ttk.Button(input_frame, text="📂 Parcourir", 
+                  command=self.browse_cbz_input_dir, style='Dark.TButton').pack(side="right", padx=(0, 10))
+        
+        ttk.Button(input_frame, text="🔄 Scanner", 
+                  command=self.scan_cbz_structure, style='Success.TButton').pack(side="right")
+        
+        # Output directory (archives CBZ)
+        output_frame = ttk.Frame(config_frame, style='Dark.TFrame')
+        output_frame.pack(fill="x")
+        
+        ttk.Label(output_frame, text="📦 Dossier Sortie CBZ:", 
+                 style='Header.TLabel').pack(side="left", padx=(0, 10))
+        
+        self.cbz_output_entry = ttk.Entry(output_frame, textvariable=self.cbz_output_dir, 
+                                        font=('Consolas', 11), width=40)
+        self.cbz_output_entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        
+        ttk.Button(output_frame, text="📂 Parcourir", 
+                  command=self.browse_cbz_output_dir, style='Dark.TButton').pack(side="right")
+                  
+    def create_cbz_preview_section(self, parent):
+        """Crée la section d'aperçu de la structure."""
+        preview_frame = ttk.LabelFrame(parent, text="📋 Structure Détectée", 
+                                     style='Dark.TFrame', padding=15)
+        preview_frame.pack(fill="both", expand=True, pady=(0, 15))
+        
+        # Liste des chapitres détectés
+        self.cbz_preview_text = tk.Text(preview_frame, height=12, 
+                                      bg=self.colors['bg_tertiary'], 
+                                      fg=self.colors['text_primary'],
+                                      font=('Consolas', 9), relief="flat")
+        
+        # Scrollbar pour le text
+        cbz_scrollbar = ttk.Scrollbar(preview_frame, orient="vertical", command=self.cbz_preview_text.yview)
+        self.cbz_preview_text.configure(yscrollcommand=cbz_scrollbar.set)
+        
+        self.cbz_preview_text.pack(side="left", fill="both", expand=True)
+        cbz_scrollbar.pack(side="right", fill="y")
+        
+    def create_cbz_controls_section(self, parent):
+        """Crée la section des contrôles CBZ."""
+        controls_frame = ttk.Frame(parent, style='Dark.TFrame')
+        controls_frame.pack(fill="x", pady=(0, 15))
+        
+        # Info à gauche
+        info_frame = ttk.Frame(controls_frame, style='Dark.TFrame')
+        info_frame.pack(side="left", fill="x", expand=True)
+        
+        self.cbz_info_label = ttk.Label(info_frame, text="Prêt pour conversion", 
+                                      style='Header.TLabel')
+        self.cbz_info_label.pack(side="left")
+        
+        # Boutons à droite
+        button_frame = ttk.Frame(controls_frame, style='Dark.TFrame')
+        button_frame.pack(side="right")
+        
+        self.cbz_convert_button = ttk.Button(button_frame, text="📦 CONVERTIR EN CBZ", 
+                                           command=self.start_cbz_conversion, 
+                                           style='Success.TButton', width=20)
+        self.cbz_convert_button.pack(side="left", padx=(0, 10))
+        
+        self.cbz_stop_button = ttk.Button(button_frame, text="⏹️ Arrêter", 
+                                        command=self.stop_cbz_conversion,
+                                        style='Danger.TButton', state="disabled")
+        self.cbz_stop_button.pack(side="left")
+        
+    def create_cbz_progress_section(self, parent):
+        """Crée la section de progression CBZ."""
+        progress_frame = ttk.LabelFrame(parent, text="📊 Progression CBZ", 
+                                      style='Dark.TFrame', padding=10)
+        progress_frame.pack(fill="x", pady=(0, 15))
+        
+        # Status
+        status_frame = ttk.Frame(progress_frame, style='Dark.TFrame')
+        status_frame.pack(fill="x", pady=(0, 10))
+        
+        ttk.Label(status_frame, text="Status:", style='Header.TLabel').pack(side="left")
+        self.cbz_status_label = ttk.Label(status_frame, textvariable=self.cbz_status_var, 
+                                        style='Dark.TLabel')
+        self.cbz_status_label.pack(side="left", padx=(10, 0))
+        
+        # Progress bar
+        self.cbz_progress_bar = ttk.Progressbar(progress_frame, variable=self.cbz_progress_var, 
+                                              maximum=100, length=400, mode='determinate')
+        self.cbz_progress_bar.pack(fill="x")
+        
+    # === MÉTHODES CBZ ===
+    
+    def browse_cbz_input_dir(self):
+        """Sélectionne le dossier d'entrée pour CBZ."""
+        directory = filedialog.askdirectory(
+            title="Sélectionner le dossier des images traduites",
+            initialdir=self.cbz_input_dir.get()
+        )
+        if directory:
+            self.cbz_input_dir.set(directory)
+            self.scan_cbz_structure()
+            
+    def browse_cbz_output_dir(self):
+        """Sélectionne le dossier de sortie pour CBZ."""
+        directory = filedialog.askdirectory(
+            title="Sélectionner le dossier de sortie CBZ",
+            initialdir=self.cbz_output_dir.get()
+        )
+        if directory:
+            self.cbz_output_dir.set(directory)
+            
+    def scan_cbz_structure(self):
+        """Scanne la structure du dossier pour détecter les chapitres."""
+        try:
+            input_path = Path(self.cbz_input_dir.get())
+            if not input_path.exists():
+                self.cbz_preview_text.delete("1.0", "end")
+                self.cbz_preview_text.insert("1.0", "❌ Dossier d'entrée introuvable")
+                self.cbz_info_label.configure(text="Dossier introuvable")
+                return
+                
+            # Scanner la structure hiérarchique
+            structure_info = "📋 STRUCTURE DÉTECTÉE:\n\n"
+            structure_info += f"📂 Source: {input_path}\n"
+            structure_info += f"📦 Sortie: {self.cbz_output_dir.get()}\n\n"
+            
+            manga_count = 0
+            chapter_count = 0
+            total_images = 0
+            
+            # Parcourir manga/chapitres
+            manga_dirs = [d for d in input_path.iterdir() if d.is_dir()]
+            if not manga_dirs:
+                structure_info += "❌ Aucun manga trouvé\n"
+            else:
+                for manga_dir in sorted(manga_dirs, key=lambda x: x.name):
+                    manga_count += 1
+                    structure_info += f"📚 {manga_dir.name}\n"
+                    
+                    chapter_dirs = [d for d in manga_dir.iterdir() if d.is_dir()]
+                    for chapter_dir in sorted(chapter_dirs, key=lambda x: x.name):
+                        chapter_count += 1
+                        
+                        # Compter les images
+                        image_files = list(chapter_dir.glob("*.png")) + list(chapter_dir.glob("*.jpg"))
+                        image_count = len(image_files)
+                        total_images += image_count
+                        
+                        structure_info += f"  📖 {chapter_dir.name} ({image_count} images)\n"
+                        
+                        # Montrer quelques exemples d'images
+                        for i, img in enumerate(sorted(image_files)[:3]):
+                            structure_info += f"    🖼️ {img.name}\n"
+                        if image_count > 3:
+                            structure_info += f"    ... et {image_count-3} autres\n"
+                        structure_info += "\n"
+                    
+                    if not chapter_dirs:
+                        structure_info += "  ❌ Aucun chapitre trouvé\n\n"
+            
+            structure_info += f"\n📊 RÉSUMÉ:\n"
+            structure_info += f"• {manga_count} manga(s)\n"
+            structure_info += f"• {chapter_count} chapitre(s) \n"
+            structure_info += f"• {total_images} images au total\n"
+            structure_info += f"• {chapter_count} fichiers CBZ seront créés\n"
+            
+            self.cbz_preview_text.delete("1.0", "end")
+            self.cbz_preview_text.insert("1.0", structure_info)
+            
+            info_text = f"{manga_count} manga, {chapter_count} chapitres, {total_images} images"
+            self.cbz_info_label.configure(text=info_text)
+            
+            self.cbz_log(f"Structure scannée: {chapter_count} chapitres détectés")
+            
+        except Exception as e:
+            self.cbz_preview_text.delete("1.0", "end")
+            self.cbz_preview_text.insert("1.0", f"❌ Erreur lors du scan: {e}")
+            self.cbz_info_label.configure(text="Erreur de scan")
+            self.cbz_log(f"Erreur scan: {e}")
+            
+    def start_cbz_conversion(self):
+        """Démarre la conversion en CBZ."""
+        if self.cbz_processing:
+            return
+            
+        # Validation
+        input_path = Path(self.cbz_input_dir.get())
+        if not input_path.exists():
+            messagebox.showerror("Erreur", "Dossier d'entrée introuvable")
+            return
+            
+        # Créer dossier de sortie s'il n'existe pas
+        output_path = Path(self.cbz_output_dir.get())
+        output_path.mkdir(parents=True, exist_ok=True)
+        
+        # Démarrer traitement
+        self.cbz_processing = True
+        self._update_cbz_ui_state(processing=True)
+        
+        thread = threading.Thread(target=self._process_cbz_conversion, daemon=True)
+        thread.start()
+        
+    def _update_cbz_ui_state(self, processing: bool):
+        """Met à jour l'état de l'interface CBZ."""
+        if processing:
+            self.cbz_convert_button.configure(state="disabled", text="🔄 CONVERSION...")
+            self.cbz_stop_button.configure(state="normal")
+        else:
+            self.cbz_convert_button.configure(state="normal", text="📦 CONVERTIR EN CBZ")
+            self.cbz_stop_button.configure(state="disabled")
+            
+    def _process_cbz_conversion(self):
+        """Traite la conversion CBZ."""
+        try:
+            input_path = Path(self.cbz_input_dir.get())
+            output_path = Path(self.cbz_output_dir.get())
+            
+            # Créer le dossier cbz_output s'il n'existe pas
+            output_path.mkdir(parents=True, exist_ok=True)
+            
+            # Initialiser FileManager pour CBZ
+            from src.core import FileManager
+            file_manager = FileManager(output_path.parent)
+            
+            # Collecter tous les chapitres
+            all_chapters = []
+            for manga_dir in input_path.iterdir():
+                if not manga_dir.is_dir():
+                    continue
+                    
+                for chapter_dir in manga_dir.iterdir():
+                    if not chapter_dir.is_dir():
+                        continue
+                        
+                    # Vérifier qu'il y a des images
+                    image_files = list(chapter_dir.glob("*.png")) + list(chapter_dir.glob("*.jpg"))
+                    if image_files:
+                        # Créer le dossier manga dans cbz_output s'il n'existe pas
+                        manga_cbz_dir = output_path / manga_dir.name
+                        manga_cbz_dir.mkdir(parents=True, exist_ok=True)
+                        
+                        cbz_output_path = manga_cbz_dir / f"{chapter_dir.name}.cbz"
+                        all_chapters.append((chapter_dir, cbz_output_path))
+            
+            if not all_chapters:
+                self.cbz_log("❌ Aucun chapitre avec images trouvé")
+                return
+                
+            self.cbz_log(f"📦 Conversion de {len(all_chapters)} chapitres en CBZ...")
+            
+            # Convertir chaque chapitre
+            for i, (chapter_dir, cbz_path) in enumerate(all_chapters):
+                if not self.cbz_processing:
+                    break
+                    
+                try:
+                    self.root.after(0, lambda c=chapter_dir.name: 
+                                  self.cbz_log(f"Conversion: {c}"))
+                    
+                    # Créer CBZ
+                    result_path = file_manager.create_cbz_archive(chapter_dir, cbz_path)
+                    
+                    if result_path:
+                        self.root.after(0, lambda c=chapter_dir.name: 
+                                      self.cbz_log(f"✅ {c}.cbz créé"))
+                    else:
+                        self.root.after(0, lambda c=chapter_dir.name: 
+                                      self.cbz_log(f"❌ Échec {c}"))
+                        
+                    # Mettre à jour la progression
+                    progress = ((i + 1) / len(all_chapters)) * 100
+                    self.root.after(0, lambda p=progress: self.cbz_progress_var.set(p))
+                    
+                except Exception as e:
+                    self.root.after(0, lambda c=chapter_dir.name, e=str(e): 
+                                  self.cbz_log(f"❌ Erreur {c}: {e}"))
+                    continue
+            
+            # Terminer
+            self.root.after(0, lambda: self.cbz_progress_var.set(100))
+            self.cbz_log(f"✨ Conversion terminée: {len(all_chapters)} CBZ créés!")
+            
+        except Exception as e:
+            self.cbz_log(f"❌ Erreur générale: {e}")
+            
+        finally:
+            self.cbz_processing = False
+            self.root.after(0, lambda: self._update_cbz_ui_state(processing=False))
+            self.root.after(0, lambda: self.cbz_progress_var.set(0))
+            
+    def stop_cbz_conversion(self):
+        """Arrête la conversion CBZ."""
+        self.cbz_processing = False
+        self.cbz_log("⏹️ Arrêt demandé...")
+        
+    def cbz_log(self, message: str):
+        """Log spécialisé pour CBZ."""
+        timestamp = datetime.datetime.now().strftime("%H:%M:%S")
+        try:
+            print(f"[CBZ {timestamp}] {message}")
+        except UnicodeEncodeError:
+            clean_message = message.encode('ascii', 'ignore').decode('ascii')
+            print(f"[CBZ {timestamp}] {clean_message}")
+        
+        display_msg = message[:60] + "..." if len(message) > 60 else message
+        self.cbz_status_var.set(display_msg)
+        
+    def create_header(self, parent):
+        """Crée l'en-tête."""
+        header_frame = ttk.Frame(parent, style='Dark.TFrame')
+        header_frame.pack(fill="x", pady=(0, 20))
+        
+        title_label = ttk.Label(header_frame, text="🎌 Manga Translator Pro - Sélection Cascade", 
+                              style='Title.TLabel')
+        title_label.pack(side="left")
+        
+        version_label = ttk.Label(header_frame, text="v2.0 - Menu Hiérarchique", 
+                                style='Dark.TLabel', foreground=self.colors['accent_blue'])
+        version_label.pack(side="right")
+        
+    def create_config_section(self, parent):
+        """Crée la section de configuration (input + output)."""
+        config_frame = ttk.LabelFrame(parent, text="📁 Configuration des Dossiers", 
+                                    style='Dark.TFrame', padding=15)
+        config_frame.pack(fill="x", pady=(0, 15))
+        
+        # Input directory
+        input_frame = ttk.Frame(config_frame, style='Dark.TFrame')
+        input_frame.pack(fill="x", pady=(0, 10))
+        
+        ttk.Label(input_frame, text="📂 Dossier Source:", 
+                 style='Header.TLabel').pack(side="left", padx=(0, 10))
+        
+        self.input_entry = ttk.Entry(input_frame, textvariable=self.input_dir, 
+                                   font=('Consolas', 11), width=40)
+        self.input_entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        
+        ttk.Button(input_frame, text="📂 Parcourir", 
+                  command=self.browse_input_dir, style='Dark.TButton').pack(side="right", padx=(0, 10))
+        
+        ttk.Button(input_frame, text="🔄 Actualiser", 
+                  command=self.refresh_tree_data, style='Success.TButton').pack(side="right")
+        
+        # Output directory
+        output_frame = ttk.Frame(config_frame, style='Dark.TFrame')
+        output_frame.pack(fill="x")
+        
+        ttk.Label(output_frame, text="📁 Dossier Sortie:", 
+                 style='Header.TLabel').pack(side="left", padx=(0, 10))
+        
+        self.output_entry = ttk.Entry(output_frame, textvariable=self.output_dir, 
+                                    font=('Consolas', 11), width=40)
+        self.output_entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        
+        ttk.Button(output_frame, text="📂 Parcourir", 
+                  command=self.browse_output_dir, style='Dark.TButton').pack(side="right")
+        
+        
+    def create_hierarchical_section(self, parent):
+        """Crée la section avec arbre hiérarchique."""
+        tree_frame = ttk.LabelFrame(parent, text="🌳 Arbre de Sélection Hiérarchique", 
+                                  style='Dark.TFrame', padding=15)
+        tree_frame.pack(fill="both", expand=True, pady=(0, 15))
+        
+        # Header avec boutons de sélection globale
+        header_frame = ttk.Frame(tree_frame, style='Dark.TFrame')
+        header_frame.pack(fill="x", pady=(0, 10))
+        
+        ttk.Label(header_frame, text="💡 Cliquez pour déployer. Sélection cascade automatique.", 
+                 style='Dark.TLabel').pack(side="left")
+        
+        button_frame = ttk.Frame(header_frame, style='Dark.TFrame')
+        button_frame.pack(side="right")
+        
+        ttk.Button(button_frame, text="✓ Tout", width=8,
+                  command=self.select_all_cascade, style='Success.TButton').pack(side="left", padx=(0, 5))
+        ttk.Button(button_frame, text="✗ Rien", width=8,
+                  command=self.deselect_all_cascade, style='Danger.TButton').pack(side="left", padx=(0, 5))
+        ttk.Button(button_frame, text="🔄 Recharger", width=10,
+                  command=self.refresh_tree_data, style='Dark.TButton').pack(side="left")
+        
+        # TreeView avec scrollbars
+        tree_container = ttk.Frame(tree_frame, style='Dark.TFrame')
+        tree_container.pack(fill="both", expand=True)
+        
+        # TreeView hiérarchique
+        columns = ("type", "pages", "status")
+        self.tree = ttk.Treeview(tree_container, columns=columns, style='Dark.Treeview', height=15)
+        
+        # Configuration des colonnes
+        self.tree.heading("#0", text="📂 Structure Hiérarchique", anchor="w")
+        self.tree.heading("type", text="Type", anchor="center")
+        self.tree.heading("pages", text="Pages/Items", anchor="center")
+        self.tree.heading("status", text="Statut", anchor="center")
+        
+        self.tree.column("#0", width=400, minwidth=300)
+        self.tree.column("type", width=100, minwidth=80)
+        self.tree.column("pages", width=100, minwidth=80)
+        self.tree.column("status", width=100, minwidth=80)
+        
+        # Scrollbars
+        v_scrollbar = ttk.Scrollbar(tree_container, orient="vertical", command=self.tree.yview)
+        h_scrollbar = ttk.Scrollbar(tree_container, orient="horizontal", command=self.tree.xview)
+        
+        self.tree.configure(yscrollcommand=v_scrollbar.set, xscrollcommand=h_scrollbar.set)
+        
+        # Pack TreeView et scrollbars
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        v_scrollbar.grid(row=0, column=1, sticky="ns")
+        h_scrollbar.grid(row=1, column=0, sticky="ew")
+        
+        tree_container.grid_rowconfigure(0, weight=1)
+        tree_container.grid_columnconfigure(0, weight=1)
+        
+        # Events
+        self.tree.bind("<Button-1>", self.on_tree_click)
+        self.tree.bind("<Double-1>", self.on_tree_double_click)
+        
+        # Tags pour les couleurs
+        self.tree.tag_configure("selected", background=self.colors['accent_green'], foreground="white")
+        self.tree.tag_configure("manga", background=self.colors['bg_secondary'])
+        self.tree.tag_configure("chapter", background=self.colors['bg_tertiary'])
+        self.tree.tag_configure("image", background=self.colors['bg_primary'])
+        
+    def create_controls_section(self, parent):
+        """Crée la section des contrôles."""
+        controls_frame = ttk.Frame(parent, style='Dark.TFrame')
+        controls_frame.pack(fill="x", pady=(0, 15))
+        
+        # Aperçu à gauche
+        preview_frame = ttk.LabelFrame(controls_frame, text="🔍 Aperçu de la Sélection", 
+                                     style='Dark.TFrame', padding=10)
+        preview_frame.pack(side="left", fill="both", expand=True, padx=(0, 10))
+        
+        self.preview_text = tk.Text(preview_frame, height=6, width=50, 
+                                  bg=self.colors['bg_tertiary'], 
+                                  fg=self.colors['text_primary'],
+                                  font=('Consolas', 9), relief="flat")
+        self.preview_text.pack(fill="both", expand=True)
+        
+        # Actions à droite
+        action_frame = ttk.LabelFrame(controls_frame, text="⚡ Actions", 
+                                    style='Dark.TFrame', padding=10)
+        action_frame.pack(side="right", fill="y")
+        
+        # Compteurs
+        self.count_label = ttk.Label(action_frame, text="Sélection: 0 éléments", 
+                                   style='Header.TLabel')
+        self.count_label.pack(pady=(0, 10))
+        
+        # Bouton principal
+        self.start_button = ttk.Button(action_frame, text="🚀 LANCER LA TRADUCTION", 
+                                     command=self.start_translation, 
+                                     style='Success.TButton', width=20)
+        self.start_button.pack(pady=(0, 5), fill="x")
+        
+        # Boutons secondaires
+        button_row = ttk.Frame(action_frame, style='Dark.TFrame')
+        button_row.pack(fill="x", pady=(5, 0))
+        
+        self.stop_button = ttk.Button(button_row, text="⏹️ Arrêter", 
+                                    command=self.stop_translation,
+                                    style='Danger.TButton', state="disabled")
+        self.stop_button.pack(side="left", fill="x", expand=True, padx=(0, 2))
+        
+        ttk.Button(button_row, text="📋 Aperçu", 
+                  command=self.refresh_preview, style='Dark.TButton').pack(side="right", fill="x", expand=True, padx=(2, 0))
+        
+    def create_progress_section(self, parent):
+        """Crée la section de progression."""
+        progress_frame = ttk.LabelFrame(parent, text="📊 Progression", 
+                                      style='Dark.TFrame', padding=10)
+        progress_frame.pack(fill="x")
+        
+        # Status
+        status_frame = ttk.Frame(progress_frame, style='Dark.TFrame')
+        status_frame.pack(fill="x", pady=(0, 10))
+        
+        ttk.Label(status_frame, text="Status:", style='Header.TLabel').pack(side="left")
+        self.status_label = ttk.Label(status_frame, textvariable=self.status_var, 
+                                    style='Dark.TLabel')
+        self.status_label.pack(side="left", padx=(10, 0))
+        
+        # Progress bar
+        self.progress_bar = ttk.Progressbar(progress_frame, variable=self.progress_var, 
+                                          maximum=100, length=400, mode='determinate')
+        self.progress_bar.pack(fill="x")
+        
+    def setup_pipeline(self):
+        """Initialise le pipeline."""
+        try:
+            self.config = ApplicationConfig.from_env()
+            self.pipeline = None
+            self.refresh_tree_data()
+            # Scanner automatiquement la structure CBZ au démarrage
+            self.scan_cbz_structure()
+            self.log("Interface hiérarchique initialisée ✨")
+        except Exception as e:
+            self.log(f"Erreur: {e}")
+            
+    def log(self, message: str):
+        """Log avec gestion d'encodage."""
+        timestamp = datetime.datetime.now().strftime("%H:%M:%S")
+        try:
+            print(f"[{timestamp}] {message}")
+        except UnicodeEncodeError:
+            clean_message = message.encode('ascii', 'ignore').decode('ascii')
+            print(f"[{timestamp}] {clean_message}")
+        
+        display_msg = message[:60] + "..." if len(message) > 60 else message
+        self.status_var.set(display_msg)
+        
+    def browse_input_dir(self):
+        """Sélectionne le dossier d'entrée."""
+        directory = filedialog.askdirectory(
+            title="Sélectionner le dossier source",
+            initialdir=self.input_dir.get()
+        )
+        if directory:
+            self.input_dir.set(directory)
+            self.refresh_tree_data()
+            
+    def browse_output_dir(self):
+        """Sélectionne le dossier de sortie."""
+        directory = filedialog.askdirectory(
+            title="Sélectionner le dossier de sortie", 
+            initialdir=self.output_dir.get()
+        )
+        if directory:
+            self.output_dir.set(directory)
+            
+    def refresh_tree_data(self):
+        """Actualise l'arbre hiérarchique avec les données."""
+        try:
+            # Nettoyer l'arbre
+            for item in self.tree.get_children():
+                self.tree.delete(item)
+            
+            self.tree_data = {}
+            
+            input_path = Path(self.input_dir.get())
+            if not input_path.exists():
+                self.log("Dossier source introuvable")
+                return
+                
+            manga_dirs = [d for d in input_path.iterdir() if d.is_dir()]
+            if not manga_dirs:
+                self.log("Aucun manga trouvé")
+                return
+            
+            # Construire l'arbre hiérarchique
+            for manga_dir in sorted(manga_dirs, key=lambda x: x.name):
+                manga_name = manga_dir.name
+                self.tree_data[manga_name] = {}
+                
+                # Compter chapitres et pages totales
+                chapter_count = 0
+                total_pages = 0
+                
+                chapters = [d for d in manga_dir.iterdir() if d.is_dir()]
+                for chapter_dir in sorted(chapters, key=lambda x: x.name):
+                    chapter_name = chapter_dir.name
+                    chapter_count += 1
+                    
+                    # Compter images dans le chapitre
+                    image_files = list(chapter_dir.glob("*.jpg")) + list(chapter_dir.glob("*.png"))
+                    page_count = len(image_files)
+                    total_pages += page_count
+                    
+                    self.tree_data[manga_name][chapter_name] = image_files
+                
+                # Ajouter le manga à l'arbre
+                manga_item = self.tree.insert("", "end", text=f"📚 {manga_name}", 
+                                            values=("Manga", f"{chapter_count} ch", "Non sélectionné"),
+                                            tags=("manga",))
+                
+                # Ajouter les chapitres
+                for chapter_name, image_files in sorted(self.tree_data[manga_name].items()):
+                    chapter_item = self.tree.insert(manga_item, "end", text=f"📖 {chapter_name}", 
+                                                  values=("Chapitre", f"{len(image_files)} p", "Non sélectionné"),
+                                                  tags=("chapter",))
+                    
+                    # Ajouter les images
+                    for image_file in sorted(image_files, key=lambda x: x.name):
+                        self.tree.insert(chapter_item, "end", text=f"🖼️ {image_file.name}", 
+                                       values=("Image", "1", "Non sélectionné"),
+                                       tags=("image",))
+            
+            self.log(f"Arbre chargé: {len(manga_dirs)} manga")
+            self.refresh_preview()
+            
+        except Exception as e:
+            self.log(f"Erreur chargement: {e}")
+            
+    def on_tree_click(self, event):
+        """Gérer les clics sur l'arbre."""
+        item = self.tree.identify('item', event.x, event.y)
+        if not item:
+            return
+            
+        # Toggle sélection avec cascade
+        self.toggle_selection_cascade(item)
+        
+    def on_tree_double_click(self, event):
+        """Gérer les double-clics (déployer/replier)."""
+        item = self.tree.identify('item', event.x, event.y)
+        if not item:
+            return
+            
+        # Toggle open/close
+        if self.tree.item(item, "open"):
+            self.tree.item(item, open=False)
+        else:
+            self.tree.item(item, open=True)
+            
+    def toggle_selection_cascade(self, item):
+        """Toggle la sélection avec effet cascade."""
+        current_tags = self.tree.item(item, "tags")
+        
+        if "selected" in current_tags:
+            # Désélectionner en cascade
+            self.deselect_cascade(item)
+        else:
+            # Sélectionner en cascade
+            self.select_cascade(item)
+            
+        self.refresh_preview()
+        
+    def select_cascade(self, item):
+        """Sélectionne un élément et tous ses enfants (cascade)."""
+        # Sélectionner l'item
+        current_tags = list(self.tree.item(item, "tags"))
+        if "selected" not in current_tags:
+            current_tags.append("selected")
+            self.tree.item(item, tags=current_tags)
+            self.tree.set(item, "status", "✓ Sélectionné")
+        
+        # Sélectionner récursivement tous les enfants
+        for child in self.tree.get_children(item):
+            self.select_cascade(child)
+            
+    def deselect_cascade(self, item):
+        """Désélectionne un élément et tous ses enfants (cascade)."""
+        # Désélectionner l'item
+        current_tags = list(self.tree.item(item, "tags"))
+        if "selected" in current_tags:
+            current_tags.remove("selected")
+            self.tree.item(item, tags=current_tags)
+            self.tree.set(item, "status", "Non sélectionné")
+        
+        # Désélectionner récursivement tous les enfants
+        for child in self.tree.get_children(item):
+            self.deselect_cascade(child)
+            
+    def select_all_cascade(self):
+        """Sélectionne tout l'arbre."""
+        for item in self.tree.get_children(""):
+            self.select_cascade(item)
+        self.refresh_preview()
+        self.log("Tout sélectionné en cascade ✓")
+        
+    def deselect_all_cascade(self):
+        """Désélectionne tout l'arbre."""
+        for item in self.tree.get_children(""):
+            self.deselect_cascade(item)
+        self.refresh_preview()
+        self.log("Tout désélectionné ✗")
+        
+    def get_selected_items(self):
+        """Récupère tous les éléments sélectionnés."""
+        selected = {"manga": [], "chapters": [], "images": []}
+        
+        def collect_selected(item, parent_info=None):
+            current_tags = self.tree.item(item, "tags")
+            item_text = self.tree.item(item, "text")
+            
+            if "selected" in current_tags:
+                if "manga" in current_tags:
+                    manga_name = item_text.replace("📚 ", "")
+                    selected["manga"].append(manga_name)
+                elif "chapter" in current_tags and parent_info:
+                    chapter_name = item_text.replace("📖 ", "")
+                    selected["chapters"].append((parent_info, chapter_name))
+                elif "image" in current_tags and parent_info:
+                    image_name = item_text.replace("🖼️ ", "")
+                    selected["images"].append((parent_info, image_name))
+            
+            # Récursion sur les enfants
+            for child in self.tree.get_children(item):
+                if "manga" in current_tags:
+                    child_parent_info = item_text.replace("📚 ", "")
+                elif "chapter" in current_tags:
+                    child_parent_info = parent_info + "/" + item_text.replace("📖 ", "")
+                else:
+                    child_parent_info = parent_info
+                    
+                collect_selected(child, child_parent_info)
+                
+        for root_item in self.tree.get_children(""):
+            collect_selected(root_item)
+            
+        return selected
+        
+    def refresh_preview(self):
+        """Met à jour l'aperçu de la sélection hiérarchique."""
+        selected = self.get_selected_items()
+        
+        manga_count = len(selected["manga"])
+        chapter_count = len(selected["chapters"]) 
+        image_count = len(selected["images"])
+        
+        preview = f"SÉLECTION HIÉRARCHIQUE CASCADE\n"
+        preview += f"Source: {self.input_dir.get()}\n"
+        preview += f"Sortie: {self.output_dir.get()}\n\n"
+        preview += f"Sélection:\n"
+        preview += f"• {manga_count} manga(s) complets\n"
+        preview += f"• {chapter_count} chapitre(s) individuels\n" 
+        preview += f"• {image_count} image(s) individuelles\n\n"
+        
+        if manga_count > 0:
+            preview += f"Manga: {', '.join(selected['manga'][:3])}"
+            if manga_count > 3:
+                preview += f" (+{manga_count-3})"
+            preview += "\n"
+                
+        count_text = f"Sélection: {manga_count}M + {chapter_count}C + {image_count}I"
+        
+        self.preview_text.delete("1.0", "end")
+        self.preview_text.insert("1.0", preview)
+        self.count_label.configure(text=count_text)
+        
+        
+    def start_translation(self):
+        """Démarre la traduction avec sélection hiérarchique."""
+        if self.processing:
+            return
+            
+        # Validation de la sélection
+        selected = self.get_selected_items()
+        total_selected = len(selected["manga"]) + len(selected["chapters"]) + len(selected["images"])
+        if total_selected == 0:
+            messagebox.showerror("Erreur", "Aucun élément sélectionné dans l'arbre hiérarchique")
+            return
+                
+        # Démarrer traitement
+        self.processing = True
+        self._update_ui_state(processing=True)
+        
+        thread = threading.Thread(target=self._process_translation, daemon=True)
+        thread.start()
+        
+    def _update_ui_state(self, processing: bool):
+        """Met à jour l'état de l'interface."""
+        if processing:
+            self.start_button.configure(state="disabled", text="🔄 TRAITEMENT...")
+            self.stop_button.configure(state="normal")
+        else:
+            self.start_button.configure(state="normal", text="🚀 LANCER LA TRADUCTION")
+            self.stop_button.configure(state="disabled")
+            
+    def _process_translation(self):
+        """Traite la traduction avec sélection hiérarchique."""
+        try:
+            self.log("Initialisation du pipeline...")
+            
+            # Mettre à jour les chemins dans la config avec les valeurs de l'interface
+            input_path = Path(self.input_dir.get())
+            output_path = Path(self.output_dir.get())
+            
+            self.config.paths.base_input_dir = input_path
+            self.config.paths.base_output_dir = output_path  # LE BON CHAMP !
+            
+            # Aussi mettre à jour les autres chemins relatifs à output
+            self.config.paths.translated_dir = output_path / "translated_chapter"
+            self.config.paths.ocr_output_dir = output_path / "ocr_outputs"
+            self.config.paths.text_remove_output_dir = output_path / "text_remove_outputs"
+            self.config.paths.text_drawn_output_dir = output_path / "text_drawn_outputs"
+            self.config.paths.cbz_output_dir = output_path / "cbz_output"
+            
+            self.pipeline = MangaTranslationPipeline(self.config)
+            
+            # Mettre à jour le FileManager avec le nouveau base_path après création
+            from src.core import FileManager
+            self.pipeline.file_manager = FileManager(output_path)
+            
+            # Traitement de la sélection hiérarchique uniquement
+            self._process_hierarchical_selection()
+                
+            self.log("Traduction terminée avec succès! ✨")
+            
+        except Exception as e:
+            self.log(f"Erreur: {e}")
+            
+        finally:
+            self.processing = False
+            self.root.after(0, lambda: self._update_ui_state(processing=False))
+            self.root.after(0, lambda: self.progress_var.set(0))
+            
+            
+    def _process_hierarchical_selection(self):
+        """Traite la sélection hiérarchique."""
+        selected = self.get_selected_items()
+        
+        # Calculer le total d'éléments à traiter
+        total_manga = len(selected["manga"])
+        total_chapters = len(selected["chapters"])
+        total_images = len(selected["images"])
+        total_items = total_manga + total_chapters + total_images
+        
+        if total_items == 0:
+            self.log("Aucun élément sélectionné à traiter")
+            return
+            
+        self.log(f"Traitement de {total_manga}M + {total_chapters}C + {total_images}I éléments...")
+        processed_items = 0
+        
+        # Traiter les manga complets
+        for i, manga_name in enumerate(selected["manga"]):
+            if not self.processing:
+                return
+                
+            self.root.after(0, lambda m=manga_name: self.log(f"Traitement manga: {m}"))
+            
+            try:
+                results = self.pipeline.process_manga_series(manga_name)
+                success_count = sum(sum(1 for page in chapter.pages if page.success) for chapter in results)
+                total_count = sum(len(chapter.pages) for chapter in results)
+                
+                self.root.after(0, lambda m=manga_name, s=success_count, t=total_count: 
+                              self.log(f"Manga {m}: {s}/{t} pages ✓"))
+                
+                processed_items += 1
+                progress = (processed_items / total_items) * 100
+                self.root.after(0, lambda p=progress: self.progress_var.set(p))
+                
+            except Exception as e:
+                self.root.after(0, lambda m=manga_name, e=str(e): self.log(f"Erreur manga {m}: {e}"))
+        
+        # Traiter les chapitres individuels
+        for manga_name, chapter_name in selected["chapters"]:
+            if not self.processing:
+                return
+                
+            self.root.after(0, lambda m=manga_name, c=chapter_name: 
+                          self.log(f"Traitement chapitre: {m}/{c}"))
+            
+            try:
+                chapter_path = Path(self.input_dir.get()) / manga_name / chapter_name
+                if chapter_path.exists():
+                    image_files = list(chapter_path.glob("*.jpg")) + list(chapter_path.glob("*.png"))
+                    image_files.sort()
+                    
+                    if image_files:
+                        result = self.pipeline.process_chapter(chapter_path, image_files)
+                        success_count = sum(1 for page in result.pages if page.success)
+                        
+                        self.root.after(0, lambda c=chapter_name, s=success_count, t=len(image_files): 
+                                      self.log(f"Chapitre {c}: {s}/{t} pages ✓"))
+                        
+                        processed_items += 1
+                        progress = (processed_items / total_items) * 100
+                        self.root.after(0, lambda p=progress: self.progress_var.set(p))
+                        
+            except Exception as e:
+                self.root.after(0, lambda c=chapter_name, e=str(e): self.log(f"Erreur chapitre {c}: {e}"))
+                
+        # Traiter les images individuelles (une par une comme chapitre)
+        for parent_info, image_name in selected["images"]:
+            if not self.processing:
+                return
+                
+            self.root.after(0, lambda i=image_name: self.log(f"Traitement image: {i}"))
+            
+            try:
+                # Trouver le chemin complet de l'image
+                parts = parent_info.split("/")
+                if len(parts) >= 2:
+                    manga_name, chapter_name = parts[0], parts[1]
+                    chapter_path = Path(self.input_dir.get()) / manga_name / chapter_name
+                    image_path = chapter_path / image_name
+                    
+                    if image_path.exists():
+                        # Traiter comme un chapitre avec une seule image
+                        result = self.pipeline.process_chapter(chapter_path, [image_path])
+                        if result and len(result.pages) > 0 and result.pages[0].success:
+                            self.root.after(0, lambda i=image_name: self.log(f"Image {i}: ✓"))
+                        else:
+                            self.root.after(0, lambda i=image_name: self.log(f"Image {i}: Erreur"))
+                        
+                        processed_items += 1
+                        progress = (processed_items / total_items) * 100
+                        self.root.after(0, lambda p=progress: self.progress_var.set(p))
+                        
+            except Exception as e:
+                self.root.after(0, lambda i=image_name, e=str(e): self.log(f"Erreur image {i}: {e}"))
+        
+        # Terminer avec succès
+        self.root.after(0, lambda: self.progress_var.set(100))
+        self.log(f"✨ Traitement terminé: {total_manga}M + {total_chapters}C + {total_images}I")
+            
+    def stop_translation(self):
+        """Arrête la traduction."""
+        self.processing = False
+        self.log("Arrêt demandé... ⏹️")
+        
+    def run(self):
+        """Lance l'application."""
+        def on_closing():
+            if self.processing:
+                if messagebox.askokcancel("Quitter", "Traduction en cours. Quitter?"):
+                    self.processing = False
+                    self.root.destroy()
+            else:
+                self.root.destroy()
+                
+        self.root.protocol("WM_DELETE_WINDOW", on_closing)
+        self.root.mainloop()
+
+def main():
+    """Point d'entrée."""
+    app = HierarchicalMangaTranslator()
+    app.run()
+
+if __name__ == "__main__":
+    main()
