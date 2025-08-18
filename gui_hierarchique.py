@@ -729,22 +729,17 @@ class HierarchicalMangaTranslator:
             
             models = OllamaTranslationService.get_model_names()
             
-            if models and len(models) > 1:  # Plus d'un modèle trouvé
+            if models and len(models) > 0:
                 self.model_combo['values'] = models
-                # Garder la sélection actuelle si elle existe toujours
                 current_model = self.selected_model.get()
                 if current_model not in models:
-                    # Sélectionner le premier modèle disponible si le modèle actuel n'existe plus
                     self.selected_model.set(models[0])
-                self.log(f"✅ {len(models)} modèles Ollama trouvés: {', '.join(models[:3])}" + (f"..." if len(models) > 3 else ""))
-            elif models and len(models) == 1:
-                self.model_combo['values'] = models
-                self.selected_model.set(models[0])
-                self.log(f"📍 1 modèle Ollama disponible: {models[0]}")
+                self.log(f"✅ {len(models)} modèles disponibles: {', '.join(models[:3])}" + 
+                        (f"..." if len(models) > 3 else ""))
             else:
-                self.model_combo['values'] = ["Aucun modèle trouvé"]
-                self.selected_model.set("Aucun modèle trouvé")
-                self.log("⚠️ Aucun modèle installé - Installez un modèle avec 'ollama pull gemma3:12b'")
+                self.model_combo['values'] = ["gemma3:12b"]
+                self.selected_model.set("gemma3:12b")
+                self.log("⚠️ Aucun modèle - utilisez 'ollama pull gemma3:12b'")
                 
         except Exception as e:
             self.log(f"❌ Erreur récupération modèles: {e}")
