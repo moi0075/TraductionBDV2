@@ -63,9 +63,10 @@ class OllamaTranslationService(TranslationServiceInterface):
         
         logger.info(f"TranslationService initialized with model: {config.model}")
     
-    def _generate_cache_key(self, texts: List[str], source_lang: str, target_lang: str) -> str:
-        """Generate a unique cache key for a translation request including model."""
-        content = f"{texts}_{source_lang}_{target_lang}_{self.config.model}"
+    def _generate_cache_key(self, texts: List[str], source_lang: str, target_lang: str, context: Optional[str] = None) -> str:
+        """Generate a unique cache key for a translation request including model and context."""
+        context_part = context or "no_context"
+        content = f"{texts}_{source_lang}_{target_lang}_{self.config.model}_{context_part}"
         return hashlib.sha256(content.encode()).hexdigest()
     
     def _load_from_cache(self, cache_key: str) -> Optional[List[TranslationResult]]:
@@ -179,8 +180,8 @@ class OllamaTranslationService(TranslationServiceInterface):
             if len(text) > max_length:
                 logger.warning(f"Text at index {i} is very long ({len(text)} chars): {text[:50]}...")
     
-    def _build_translation_prompt(self, texts: List[str], source_lang: str, target_lang: str) -> tuple[str, str]:
-        """Build the translation prompt and system prompt."""
+    def _build_translation_prompt(self, texts: List[str], source_lang: str, target_lang: str, context: Optional[str] = None) -> tuple[str, str]:
+        """Build the translation prompt and system prompt with optional context."""
         # Clean texts and remove OCR artifacts
         cleaned_texts = []
         for text in texts:
@@ -190,20 +191,29 @@ class OllamaTranslationService(TranslationServiceInterface):
             if cleaned:
                 cleaned_texts.append(cleaned)
         
-        # Build the main prompt
+        # Build the main prompt with optional context
+        context_part = ""
+        if context:
+            context_part = f"\n{context}\n\n"
+        
         prompt = (
-            f"You translate text from {source_lang} to {target_lang} in a natural and fluent style for webtoon dialogue. "
+            f"You translate text from {source_lang} to {target_lang} in a natural and fluent style for webtoon/manga dialogue."
+            f"{context_part}"
             "Instructions: ONLY output a JSON list containing the translations of the given texts, in natural and fluent dialogue. "
             "Do not add explanations, notes, line breaks, or extra formatting. Remove or ignore any OCR artifacts. "
             "If you cannot translate a text, leave it as-is. "
             f"Texts to translate: {json.dumps(cleaned_texts, ensure_ascii=False)}"
         )
         
-        # Build the system prompt
+        # Build the system prompt with context awareness
+        context_awareness = ""
+        if context:
+            context_awareness = " Use the provided story context to ensure translations are contextually appropriate."
+        
         system_prompt = (
             f"You are a professional translator specializing in manga/webtoon dialogue from {source_lang} to {target_lang}. "
             f"ONLY output a JSON list containing the translations. The list must have exactly {len(cleaned_texts)} elements. "
-            "Use natural, conversational language appropriate for comic dialogue."
+            f"Use natural, conversational language appropriate for comic dialogue.{context_awareness}"
         )
         
         return prompt, system_prompt
@@ -301,7 +311,7 @@ class OllamaTranslationService(TranslationServiceInterface):
             logger.error(f"Translation request failed: {e}")
             raise TranslationError(f"Ollama request failed: {e}")
     
-    def translate_batch(self, texts: List[str], source_lang: str = "auto", target_lang: str = "fr") -> List[TranslationResult]:
+    def translate_batch(self, texts: List[str], source_lang: str = "auto", target_lang: str = "fr", context: Optional[str] = None) -> List[TranslationResult]:
         """
         Translate a batch of texts with retry logic and caching.
         
@@ -309,6 +319,7 @@ class OllamaTranslationService(TranslationServiceInterface):
             texts: List of texts to translate
             source_lang: Source language (auto-detect if 'auto')
             target_lang: Target language
+            context: Optional story context to improve translation quality
             
         Returns:
             List of translation results
@@ -321,15 +332,16 @@ class OllamaTranslationService(TranslationServiceInterface):
         self._validate_texts(texts)
         
         # Check cache first
-        cache_key = self._generate_cache_key(texts, source_lang, target_lang)
+        cache_key = self._generate_cache_key(texts, source_lang, target_lang, context)
         cached_results = self._load_from_cache(cache_key)
         if cached_results is not None:
             logger.info(f"Using cached translation results (cache_key: {cache_key[:12]}...)")
             return cached_results
         
-        logger.info(f"Translating {len(texts)} texts from {source_lang} to {target_lang}")
+        context_info = f" (with context: {len(context)} chars)" if context else ""
+        logger.info(f"Translating {len(texts)} texts from {source_lang} to {target_lang}{context_info}")
         
-        prompt, system_prompt = self._build_translation_prompt(texts, source_lang, target_lang)
+        prompt, system_prompt = self._build_translation_prompt(texts, source_lang, target_lang, context)
         last_exception = None
         
         # Retry logic with exponential backoff
@@ -379,7 +391,7 @@ class OllamaTranslationService(TranslationServiceInterface):
         logger.error(error_msg)
         raise TranslationError(error_msg)
     
-    def translate_single(self, text: str, source_lang: str = "auto", target_lang: str = "fr") -> TranslationResult:
+    def translate_single(self, text: str, source_lang: str = "auto", target_lang: str = "fr", context: Optional[str] = None) -> TranslationResult:
         """
         Translate a single text.
         
@@ -387,11 +399,12 @@ class OllamaTranslationService(TranslationServiceInterface):
             text: Text to translate
             source_lang: Source language
             target_lang: Target language
+            context: Optional story context
             
         Returns:
             Translation result
         """
-        results = self.translate_batch([text], source_lang, target_lang)
+        results = self.translate_batch([text], source_lang, target_lang, context)
         return results[0]
     
     def is_service_available(self) -> bool:

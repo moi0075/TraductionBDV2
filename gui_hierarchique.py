@@ -89,6 +89,7 @@ class HierarchicalMangaTranslator:
         self.selected_model = tk.StringVar(value="gemma3:12b")  # Modèle par défaut
         self._last_model = "gemma3:12b"  # Pour détecter les changements
         self.enable_ocr_filter = tk.BooleanVar(value=False)  # Filtrage OCR désactivé par défaut
+        self.current_context = ""  # Contexte détecté pour le manga sélectionné
         self.processing = False
         self.progress_var = tk.DoubleVar()
         self.status_var = tk.StringVar(value="Prêt - Sélection hiérarchique en cascade")
@@ -813,6 +814,54 @@ class HierarchicalMangaTranslator:
         
         self._last_model = new_model
     
+    def detect_context_for_selection(self):
+        """Détecte le contexte pour les mangas sélectionnés."""
+        try:
+            from src.core.context_service import MangaContextService
+            
+            selected = self.get_selected_items()
+            
+            # Récupérer tous les mangas sélectionnés (complets ou chapitres)
+            manga_names = set()
+            
+            # Mangas complets
+            for manga_name in selected["manga"]:
+                manga_names.add(manga_name)
+            
+            # Mangas des chapitres sélectionnés
+            for manga_name, chapter_name in selected["chapters"]:
+                manga_names.add(manga_name)
+            
+            # Mangas des images sélectionnées
+            for parent_info, image_name in selected["images"]:
+                parts = parent_info.split("/")
+                if len(parts) >= 1:
+                    manga_names.add(parts[0])
+            
+            if not manga_names:
+                self.current_context = ""
+                return
+            
+            # Pour l'instant, utiliser le contexte du premier manga sélectionné
+            # (dans le futur, on pourrait combiner plusieurs contextes)
+            context_service = MangaContextService()
+            
+            for manga_name in manga_names:
+                manga_dir = Path(self.input_dir.get()) / manga_name
+                context = context_service.get_manga_context(manga_dir)
+                
+                if context:
+                    self.current_context = context
+                    self.log(f"📖 Contexte détecté pour {manga_name}: {len(context)} chars")
+                    return
+            
+            self.current_context = ""
+            self.log("📖 Aucun contexte trouvé pour les mangas sélectionnés")
+            
+        except Exception as e:
+            self.log(f"❌ Erreur détection contexte: {e}")
+            self.current_context = ""
+    
 # Méthode d'installation supprimée - utiliser 'ollama pull model_name' manuellement
             
     def refresh_tree_data(self):
@@ -910,6 +959,7 @@ class HierarchicalMangaTranslator:
             # Sélectionner en cascade
             self.select_cascade(item)
             
+        self.detect_context_for_selection()
         self.refresh_preview()
         
     def select_cascade(self, item):
@@ -942,6 +992,7 @@ class HierarchicalMangaTranslator:
         """Sélectionne tout l'arbre."""
         for item in self.tree.get_children(""):
             self.select_cascade(item)
+        self.detect_context_for_selection()
         self.refresh_preview()
         self.log("Tout sélectionné en cascade ✓")
         
@@ -949,6 +1000,7 @@ class HierarchicalMangaTranslator:
         """Désélectionne tout l'arbre."""
         for item in self.tree.get_children(""):
             self.deselect_cascade(item)
+        self.detect_context_for_selection()
         self.refresh_preview()
         self.log("Tout désélectionné ✗")
         
@@ -999,7 +1051,9 @@ class HierarchicalMangaTranslator:
         preview += f"Source: {self.input_dir.get()}\n"
         preview += f"Sortie: {self.output_dir.get()}\n"
         preview += f"Modèle: {self.selected_model.get()}\n"
-        preview += f"Filtrage OCR: {'✅ Activé' if self.enable_ocr_filter.get() else '❌ Désactivé'}\n\n"
+        preview += f"Filtrage OCR: {'✅ Activé' if self.enable_ocr_filter.get() else '❌ Désactivé'}\n"
+        context_status = "✅ Détecté" if self.current_context else "❌ Non trouvé"
+        preview += f"Contexte manga: {context_status}\n\n"
         preview += f"Sélection:\n"
         preview += f"• {manga_count} manga(s) complets\n"
         preview += f"• {chapter_count} chapitre(s) individuels\n" 
@@ -1010,6 +1064,13 @@ class HierarchicalMangaTranslator:
             if manga_count > 3:
                 preview += f" (+{manga_count-3})"
             preview += "\n"
+        
+        # Afficher un aperçu du contexte s'il existe
+        if self.current_context:
+            context_preview = self.current_context[:100].replace('\n', ' ')
+            if len(self.current_context) > 100:
+                context_preview += "..."
+            preview += f"\n📖 Contexte: {context_preview}\n"
                 
         count_text = f"Sélection: {manga_count}M + {chapter_count}C + {image_count}I"
         

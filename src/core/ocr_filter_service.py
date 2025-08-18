@@ -53,26 +53,26 @@ class OllamaOCRFilterService(OCRFilterServiceInterface):
         self._last_request_time = time.time()
     
     def _build_filter_prompt(self, clusters: List[Dict[str, Any]]) -> tuple[str, str]:
-        """Construit le prompt pour le filtrage."""
-        # Préparer les clusters au format JSON pour le LLM
+        """Build the filtering prompt in English for better LLM performance."""
+        # Prepare clusters as JSON for the LLM
         clusters_json = json.dumps(clusters, ensure_ascii=False, indent=2)
         
-        # Prompt principal
-        prompt = f"""Tu es un assistant chargé de filtrer le vrai texte des artefacts générés par un OCR sur des images de manga.
+        # Main prompt in English
+        prompt = f"""You are an assistant specialized in filtering real text from OCR artifacts in manga images.
 
-Voici une liste de clusters au format JSON :
+Here is a list of clusters in JSON format:
 {clusters_json}
 
-Pour chaque cluster, ajoute un nouveau champ "is_real_text" :
-- TRUE si c'est du texte réel (dialogue, pensées, onomatopées, etc.)
-- FALSE si c'est un artefact (ex : "00", "##", "G", "3", symboles isolés, etc.)
+For each cluster, add a new field "is_real_text":
+- TRUE if it's real text (dialogue, thoughts, onomatopoeia, narration, etc.)
+- FALSE if it's an artifact (e.g., "00", "##", "G", "3", isolated symbols, noise, etc.)
 
-Retourne uniquement le JSON complet avec le nouveau champ ajouté, sans autre explication."""
+Return only the complete JSON with the new field added, no other explanation."""
         
-        # System prompt
-        system_prompt = """Tu es un expert en filtrage d'artefacts OCR pour manga. 
-Tu identifies précisément le vrai texte (dialogue, narration, onomatopées) et supprimes les artefacts.
-Réponds UNIQUEMENT avec du JSON valide, aucun autre texte."""
+        # System prompt in English
+        system_prompt = """You are an expert in filtering OCR artifacts for manga. 
+You precisely identify real text (dialogue, narration, onomatopoeia) and remove artifacts.
+Respond ONLY with valid JSON, no other text."""
         
         return prompt, system_prompt
     

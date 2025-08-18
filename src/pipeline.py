@@ -17,6 +17,7 @@ from .models import ProcessingResult, ChapterResult, TextCluster, TranslationRes
 from .core import OCRService, TranslationService, ImageProcessor, FileManager
 from .core.translation_service import OllamaTranslationService
 from .core.ocr_filter_service import OllamaOCRFilterService
+from .core.context_service import MangaContextService
 from .exceptions import MangaTranslationError, OCRError, TranslationError, ImageProcessingError
 
 
@@ -72,6 +73,9 @@ class MangaTranslationPipeline:
             self.ocr_filter_service = OllamaOCRFilterService(config.translation)
             logger.info("OCR filter service enabled")
         
+        # Context service for manga story context
+        self.context_service = MangaContextService()
+        
         self.image_processor = ImageProcessor(config.image_processing)
         
         self.file_manager = FileManager(config.paths.base_output_dir)
@@ -91,12 +95,13 @@ class MangaTranslationPipeline:
             logger.error(f"Failed to setup output directories: {e}")
             raise MangaTranslationError(f"Directory setup failed: {e}")
     
-    def _process_single_page(self, image_path: Path) -> ProcessingResult:
+    def _process_single_page(self, image_path: Path, context: Optional[str] = None) -> ProcessingResult:
         """
         Process a single manga page through the complete pipeline.
         
         Args:
             image_path: Path to the manga page image
+            context: Optional story context for better translation
             
         Returns:
             Processing result with success/failure information
@@ -176,8 +181,8 @@ class MangaTranslationPipeline:
                 cropped_images
             )
             
-            # Step 4: Translate text clusters
-            translations = self._translate_clusters(clusters)
+            # Step 4: Translate text clusters with context
+            translations = self._translate_clusters(clusters, context)
             
             # Step 5: Generate text overlays (in memory)
             print(f"🎨 GÉNÉRATION DES OVERLAYS POUR {len(clusters)} CLUSTERS")
@@ -229,13 +234,14 @@ class MangaTranslationPipeline:
                 error_message=str(e)
             )
     
-    def _translate_clusters(self, clusters: List[TextCluster]) -> Dict[int, TranslationResult]:
-        """Translate text from all clusters."""
+    def _translate_clusters(self, clusters: List[TextCluster], context: Optional[str] = None) -> Dict[int, TranslationResult]:
+        """Translate text from all clusters with optional context."""
         if not clusters:
             print("❌ AUCUN CLUSTER À TRADUIRE")
             return {}
         
-        print(f"🔤 TRADUCTION DE {len(clusters)} CLUSTERS:")
+        context_info = f" (avec contexte: {len(context)} chars)" if context else ""
+        print(f"🔤 TRADUCTION DE {len(clusters)} CLUSTERS{context_info}:")
         for cluster in clusters:
             print(f"  - Cluster {cluster.cluster_id}: '{cluster.combined_text}'")
         
@@ -243,11 +249,12 @@ class MangaTranslationPipeline:
             # Extract texts from clusters
             texts = [cluster.combined_text for cluster in clusters]
             
-            # Perform batch translation
+            # Perform batch translation with context
             translation_results = self.translation_service.translate_batch(
                 texts,
                 self.config.translation.source_language,
-                self.config.translation.target_language
+                self.config.translation.target_language,
+                context
             )
             
             print(f"✅ TRADUCTIONS REÇUES: {len(translation_results)} résultats")
@@ -375,6 +382,27 @@ class MangaTranslationPipeline:
             logger.warning("Proceeding without filtering")
             # Return original clusters if filtering fails
             return clusters
+    
+    def _get_chapter_context(self, chapter_path: Path) -> Optional[str]:
+        """
+        Get story context for a chapter.
+        
+        Args:
+            chapter_path: Path to the chapter directory
+            
+        Returns:
+            Story context or None if not found
+        """
+        try:
+            context = self.context_service.get_context_for_chapter(chapter_path)
+            if context:
+                logger.info(f"Using story context for chapter: {chapter_path.name}")
+            else:
+                logger.debug(f"No story context found for chapter: {chapter_path.name}")
+            return context
+        except Exception as e:
+            logger.error(f"Failed to load context for chapter {chapter_path.name}: {e}")
+            return None
 
     def _save_final_image(self, image_array: np.ndarray, original_image_path: Path) -> Path:
         """
@@ -498,24 +526,29 @@ class MangaTranslationPipeline:
         
         logger.info(f"Processing chapter: {chapter_path.name} ({len(image_files)} pages)")
         
+        # Get story context for this chapter
+        context = self._get_chapter_context(chapter_path)
+        context_info = f" (with context)" if context else ""
+        logger.info(f"Chapter context: {'found' if context else 'not found'}")
+        
         # Setup output directories
         self._setup_output_directories()
         
         page_results = []
         
         if self.config.parallel_processing and len(image_files) > 1:
-            # Parallel processing
+            # Parallel processing with context
             with concurrent.futures.ThreadPoolExecutor(max_workers=self.config.max_workers) as executor:
-                future_to_path = {executor.submit(self._process_single_page, img_path): img_path 
+                future_to_path = {executor.submit(self._process_single_page, img_path, context): img_path 
                                  for img_path in image_files}
                 
                 for future in concurrent.futures.as_completed(future_to_path):
                     result = future.result()
                     page_results.append(result)
         else:
-            # Sequential processing
+            # Sequential processing with context
             for image_file in image_files:
-                result = self._process_single_page(image_file)
+                result = self._process_single_page(image_file, context)
                 page_results.append(result)
         
         # Sort results by original order
