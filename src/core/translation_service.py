@@ -7,6 +7,8 @@ import time
 import json
 import ast
 import re
+import subprocess
+import os
 from typing import Dict, List, Optional, Any
 from abc import ABC, abstractmethod
 import hashlib
@@ -350,3 +352,101 @@ class OllamaTranslationService(TranslationServiceInterface):
         except Exception as e:
             logger.error(f"Translation service unavailable: {e}")
             return False
+    
+# Code de lancement manuel supprimé - Ollama se lance automatiquement
+    
+    @staticmethod
+    def get_models_via_command() -> List[str]:
+        """Utilise 'ollama list' pour récupérer les modèles installés."""
+        try:
+            # Exécuter 'ollama list' directement
+            result = subprocess.run(
+                ["ollama", "list"],
+                capture_output=True,
+                text=True,
+                timeout=10
+            )
+            
+            if result.returncode == 0:
+                lines = result.stdout.strip().split('\n')[1:]  # Skip header
+                models = []
+                
+                for line in lines:
+                    if line.strip():
+                        # Format typique: "nom_modele:tag    ID    SIZE    MODIFIED"
+                        parts = line.split()
+                        if parts:
+                            model_name = parts[0]  # Premier élément = nom du modèle
+                            models.append(model_name)
+                
+                if models:
+                    logger.info(f"Modèles trouvés via 'ollama list': {', '.join(models)}")
+                else:
+                    logger.warning("Commande 'ollama list' réussie mais aucun modèle trouvé")
+                
+                return models
+            else:
+                logger.error(f"Erreur 'ollama list': {result.stderr}")
+                return []
+                
+        except subprocess.TimeoutExpired:
+            logger.error("Timeout lors de 'ollama list'")
+            return []
+        except FileNotFoundError:
+            logger.error("Commande 'ollama' introuvable")
+            return []
+        except Exception as e:
+            logger.error(f"Erreur exécution 'ollama list': {e}")
+            return []
+    
+    @staticmethod
+    def get_available_models() -> List[Dict[str, Any]]:
+        """Get list of available Ollama models."""
+        # Essayer avec 'ollama list' directement (plus simple et fiable)
+        command_models = OllamaTranslationService.get_models_via_command()
+        if command_models:
+            # Convertir en format compatible
+            models_data = []
+            for model_name in command_models:
+                models_data.append({
+                    'name': model_name,
+                    'size': 0,  # Taille non disponible via commande
+                    'digest': '',
+                    'modified_at': ''
+                })
+            logger.info(f"✅ {len(models_data)} modèles trouvés via 'ollama list'")
+            return models_data
+        
+        # Fallback: essayer l'API Python ollama si la commande échoue  
+        logger.info("Commande 'ollama list' échouée, essai API Python...")
+        try:
+            models = ollama.list()
+            if 'models' in models:
+                logger.info(f"✅ {len(models['models'])} modèles via API Python")
+                return models['models']
+            else:
+                logger.warning("API répond mais aucun modèle trouvé")
+                return []
+        except Exception as e:
+            logger.error(f"Erreur API Python: {e}")
+            return []
+    
+    @staticmethod
+    def get_model_names() -> List[str]:
+        """Get list of available model names."""
+        try:
+            models = OllamaTranslationService.get_available_models()
+            if models:
+                model_names = [model['name'] for model in models if 'name' in model]
+                logger.info(f"Modèles disponibles: {', '.join(model_names)}")
+                return model_names
+            else:
+                logger.warning("Aucun modèle installé trouvé")
+                # Retourner une liste avec le modèle par défaut comme suggestion
+                return ["gemma3:12b (non installé)"]
+                
+        except Exception as e:
+            logger.error(f"Erreur récupération noms modèles: {e}")
+            return ["gemma3:12b (erreur)"]
+    
+# Installation de modèles supprimée - utiliser ollama pull manuellement

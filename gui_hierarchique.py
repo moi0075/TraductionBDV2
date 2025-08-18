@@ -82,6 +82,7 @@ class HierarchicalMangaTranslator:
         """Initialise les variables."""
         self.input_dir = tk.StringVar(value="inputs/scans")
         self.output_dir = tk.StringVar(value="outputs")
+        self.selected_model = tk.StringVar(value="gemma3:12b")  # Modèle par défaut
         self.processing = False
         self.progress_var = tk.DoubleVar()
         self.status_var = tk.StringVar(value="Prêt - Sélection hiérarchique en cascade")
@@ -533,6 +534,20 @@ class HierarchicalMangaTranslator:
         ttk.Button(output_frame, text="📂 Parcourir", 
                   command=self.browse_output_dir, style='Dark.TButton').pack(side="right")
         
+        # Model selection
+        model_frame = ttk.Frame(config_frame, style='Dark.TFrame')
+        model_frame.pack(fill="x", pady=(10, 0))
+        
+        ttk.Label(model_frame, text="🤖 Modèle Ollama:", 
+                 style='Header.TLabel').pack(side="left", padx=(0, 10))
+        
+        self.model_combo = ttk.Combobox(model_frame, textvariable=self.selected_model,
+                                       font=('Consolas', 11), width=30, state="readonly")
+        self.model_combo.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        
+        ttk.Button(model_frame, text="🔄 Actualiser", 
+                  command=self.refresh_models, style='Success.TButton').pack(side="right")
+        
         
     def create_hierarchical_section(self, parent):
         """Crée la section avec arbre hiérarchique."""
@@ -639,10 +654,7 @@ class HierarchicalMangaTranslator:
         self.stop_button = ttk.Button(button_row, text="⏹️ Arrêter", 
                                     command=self.stop_translation,
                                     style='Danger.TButton', state="disabled")
-        self.stop_button.pack(side="left", fill="x", expand=True, padx=(0, 2))
-        
-        ttk.Button(button_row, text="📋 Aperçu", 
-                  command=self.refresh_preview, style='Dark.TButton').pack(side="right", fill="x", expand=True, padx=(2, 0))
+        self.stop_button.pack(fill="x")
         
     def create_progress_section(self, parent):
         """Crée la section de progression."""
@@ -672,6 +684,8 @@ class HierarchicalMangaTranslator:
             self.refresh_tree_data()
             # Scanner automatiquement la structure CBZ au démarrage
             self.scan_cbz_structure()
+            # Charger les modèles Ollama disponibles
+            self.refresh_models()
             self.log("Interface hiérarchique initialisée ✨")
         except Exception as e:
             self.log(f"Erreur: {e}")
@@ -706,6 +720,38 @@ class HierarchicalMangaTranslator:
         )
         if directory:
             self.output_dir.set(directory)
+            
+    def refresh_models(self):
+        """Actualise la liste des modèles Ollama disponibles."""
+        try:
+            self.log("🔄 Recherche des modèles Ollama...")
+            from src.core.translation_service import OllamaTranslationService
+            
+            models = OllamaTranslationService.get_model_names()
+            
+            if models and len(models) > 1:  # Plus d'un modèle trouvé
+                self.model_combo['values'] = models
+                # Garder la sélection actuelle si elle existe toujours
+                current_model = self.selected_model.get()
+                if current_model not in models:
+                    # Sélectionner le premier modèle disponible si le modèle actuel n'existe plus
+                    self.selected_model.set(models[0])
+                self.log(f"✅ {len(models)} modèles Ollama trouvés: {', '.join(models[:3])}" + (f"..." if len(models) > 3 else ""))
+            elif models and len(models) == 1:
+                self.model_combo['values'] = models
+                self.selected_model.set(models[0])
+                self.log(f"📍 1 modèle Ollama disponible: {models[0]}")
+            else:
+                self.model_combo['values'] = ["Aucun modèle trouvé"]
+                self.selected_model.set("Aucun modèle trouvé")
+                self.log("⚠️ Aucun modèle installé - Installez un modèle avec 'ollama pull gemma3:12b'")
+                
+        except Exception as e:
+            self.log(f"❌ Erreur récupération modèles: {e}")
+            self.model_combo['values'] = ["gemma3:12b"]
+            self.selected_model.set("gemma3:12b")
+    
+# Méthode d'installation supprimée - utiliser 'ollama pull model_name' manuellement
             
     def refresh_tree_data(self):
         """Actualise l'arbre hiérarchique avec les données."""
@@ -889,7 +935,8 @@ class HierarchicalMangaTranslator:
         
         preview = f"SÉLECTION HIÉRARCHIQUE CASCADE\n"
         preview += f"Source: {self.input_dir.get()}\n"
-        preview += f"Sortie: {self.output_dir.get()}\n\n"
+        preview += f"Sortie: {self.output_dir.get()}\n"
+        preview += f"Modèle: {self.selected_model.get()}\n\n"
         preview += f"Sélection:\n"
         preview += f"• {manga_count} manga(s) complets\n"
         preview += f"• {chapter_count} chapitre(s) individuels\n" 
@@ -948,6 +995,10 @@ class HierarchicalMangaTranslator:
             self.config.paths.base_input_dir = input_path
             self.config.paths.base_output_dir = output_path  # LE BON CHAMP !
             
+            # Mettre à jour le modèle de traduction sélectionné
+            self.config.translation.model = self.selected_model.get()
+            self.log(f"Utilisation du modèle: {self.config.translation.model}")
+            
             # Les autres chemins sont gérés automatiquement par le pipeline
             # basé sur base_output_dir (pas besoin de les définir explicitement)
             
@@ -984,12 +1035,19 @@ class HierarchicalMangaTranslator:
         self.log(f"Traitement de {total_manga}M + {total_chapters}C + {total_images}I éléments...")
         processed_items = 0
         
+        # Initialiser la progress bar
+        self.root.after(0, lambda: self.progress_var.set(0))
+        
         # Traiter les manga complets
         for i, manga_name in enumerate(selected["manga"]):
             if not self.processing:
                 return
                 
             self.root.after(0, lambda m=manga_name: self.log(f"Traitement manga: {m}"))
+            
+            # Mettre à jour la progress bar au début du manga
+            progress = (processed_items / total_items) * 100
+            self.root.after(0, lambda p=progress: self.progress_var.set(p))
             
             try:
                 results = self.pipeline.process_manga_series(manga_name)
@@ -1004,6 +1062,9 @@ class HierarchicalMangaTranslator:
                 self.root.after(0, lambda p=progress: self.progress_var.set(p))
                 
             except Exception as e:
+                processed_items += 1  # Compter même en cas d'erreur
+                progress = (processed_items / total_items) * 100
+                self.root.after(0, lambda p=progress: self.progress_var.set(p))
                 self.root.after(0, lambda m=manga_name, e=str(e): self.log(f"Erreur manga {m}: {e}"))
         
         # Traiter les chapitres individuels
@@ -1013,6 +1074,10 @@ class HierarchicalMangaTranslator:
                 
             self.root.after(0, lambda m=manga_name, c=chapter_name: 
                           self.log(f"Traitement chapitre: {m}/{c}"))
+            
+            # Mettre à jour la progress bar au début du chapitre
+            progress = (processed_items / total_items) * 100
+            self.root.after(0, lambda p=progress: self.progress_var.set(p))
             
             try:
                 chapter_path = Path(self.input_dir.get()) / manga_name / chapter_name
@@ -1027,11 +1092,14 @@ class HierarchicalMangaTranslator:
                         self.root.after(0, lambda c=chapter_name, s=success_count, t=len(image_files): 
                                       self.log(f"Chapitre {c}: {s}/{t} pages ✓"))
                         
-                        processed_items += 1
-                        progress = (processed_items / total_items) * 100
-                        self.root.after(0, lambda p=progress: self.progress_var.set(p))
+                processed_items += 1
+                progress = (processed_items / total_items) * 100
+                self.root.after(0, lambda p=progress: self.progress_var.set(p))
                         
             except Exception as e:
+                processed_items += 1  # Compter même en cas d'erreur
+                progress = (processed_items / total_items) * 100
+                self.root.after(0, lambda p=progress: self.progress_var.set(p))
                 self.root.after(0, lambda c=chapter_name, e=str(e): self.log(f"Erreur chapitre {c}: {e}"))
                 
         # Traiter les images individuelles (une par une comme chapitre)
@@ -1040,6 +1108,10 @@ class HierarchicalMangaTranslator:
                 return
                 
             self.root.after(0, lambda i=image_name: self.log(f"Traitement image: {i}"))
+            
+            # Mettre à jour la progress bar au début de l'image
+            progress = (processed_items / total_items) * 100
+            self.root.after(0, lambda p=progress: self.progress_var.set(p))
             
             try:
                 # Trouver le chemin complet de l'image
@@ -1057,11 +1129,14 @@ class HierarchicalMangaTranslator:
                         else:
                             self.root.after(0, lambda i=image_name: self.log(f"Image {i}: Erreur"))
                         
-                        processed_items += 1
-                        progress = (processed_items / total_items) * 100
-                        self.root.after(0, lambda p=progress: self.progress_var.set(p))
+                processed_items += 1
+                progress = (processed_items / total_items) * 100
+                self.root.after(0, lambda p=progress: self.progress_var.set(p))
                         
             except Exception as e:
+                processed_items += 1  # Compter même en cas d'erreur
+                progress = (processed_items / total_items) * 100
+                self.root.after(0, lambda p=progress: self.progress_var.set(p))
                 self.root.after(0, lambda i=image_name, e=str(e): self.log(f"Erreur image {i}: {e}"))
         
         # Terminer avec succès
