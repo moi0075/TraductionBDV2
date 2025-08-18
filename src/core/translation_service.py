@@ -64,7 +64,7 @@ class OllamaTranslationService(TranslationServiceInterface):
         logger.info(f"TranslationService initialized with model: {config.model}")
     
     def _generate_cache_key(self, texts: List[str], source_lang: str, target_lang: str) -> str:
-        """Generate a unique cache key for a translation request."""
+        """Generate a unique cache key for a translation request including model."""
         content = f"{texts}_{source_lang}_{target_lang}_{self.config.model}"
         return hashlib.sha256(content.encode()).hexdigest()
     
@@ -97,6 +97,57 @@ class OllamaTranslationService(TranslationServiceInterface):
             logger.debug(f"Saved translation results to cache: {cache_key}")
         except Exception as e:
             logger.warning(f"Failed to save cache file {cache_file}: {e}")
+    
+    def clear_cache_for_model(self, model_name: str = None) -> None:
+        """Clear cache entries for a specific model or current model."""
+        if not self.enable_caching:
+            return
+            
+        target_model = model_name or self.config.model
+        cleared_count = 0
+        
+        try:
+            for cache_file in self.cache_dir.glob("*.pkl"):
+                try:
+                    # Charger le fichier cache pour vérifier le modèle
+                    with open(cache_file, 'rb') as f:
+                        results = pickle.load(f)
+                    
+                    # Vérifier si c'est le bon modèle à nettoyer
+                    if results and len(results) > 0 and hasattr(results[0], 'model_used'):
+                        if results[0].model_used == target_model:
+                            cache_file.unlink()
+                            cleared_count += 1
+                            
+                except Exception:
+                    # Si on ne peut pas lire le fichier, on le supprime
+                    cache_file.unlink()
+                    cleared_count += 1
+                    continue
+                    
+            if cleared_count > 0:
+                logger.info(f"Cache nettoyé: {cleared_count} fichiers supprimés pour le modèle {target_model}")
+            else:
+                logger.info(f"Aucun cache à nettoyer pour le modèle {target_model}")
+                
+        except Exception as e:
+            logger.warning(f"Erreur lors du nettoyage du cache: {e}")
+    
+    def clear_all_cache(self) -> None:
+        """Clear all cache files."""
+        if not self.enable_caching:
+            return
+            
+        try:
+            cleared_count = 0
+            for cache_file in self.cache_dir.glob("*.pkl"):
+                cache_file.unlink()
+                cleared_count += 1
+                
+            logger.info(f"Cache complètement nettoyé: {cleared_count} fichiers supprimés")
+            
+        except Exception as e:
+            logger.warning(f"Erreur lors du nettoyage complet du cache: {e}")
     
     def _rate_limit(self) -> None:
         """Apply rate limiting between requests."""

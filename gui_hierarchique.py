@@ -83,6 +83,7 @@ class HierarchicalMangaTranslator:
         self.input_dir = tk.StringVar(value="inputs/scans")
         self.output_dir = tk.StringVar(value="outputs")
         self.selected_model = tk.StringVar(value="gemma3:12b")  # Modèle par défaut
+        self._last_model = "gemma3:12b"  # Pour détecter les changements
         self.processing = False
         self.progress_var = tk.DoubleVar()
         self.status_var = tk.StringVar(value="Prêt - Sélection hiérarchique en cascade")
@@ -545,6 +546,11 @@ class HierarchicalMangaTranslator:
                                        font=('Consolas', 11), width=30, state="readonly")
         self.model_combo.pack(side="left", fill="x", expand=True, padx=(0, 10))
         
+        # Bind pour détecter les changements de modèle
+        self.model_combo.bind('<<ComboboxSelected>>', self.on_model_changed)
+        
+        ttk.Button(model_frame, text="🗑️ Vider Cache", 
+                  command=self.clear_translation_cache, style='Danger.TButton').pack(side="right", padx=(0, 5))
         ttk.Button(model_frame, text="🔄 Actualiser", 
                   command=self.refresh_models, style='Success.TButton').pack(side="right")
         
@@ -745,6 +751,41 @@ class HierarchicalMangaTranslator:
             self.log(f"❌ Erreur récupération modèles: {e}")
             self.model_combo['values'] = ["gemma3:12b"]
             self.selected_model.set("gemma3:12b")
+    
+    def clear_translation_cache(self):
+        """Vide le cache de traduction."""
+        try:
+            from src.core.translation_service import OllamaTranslationService
+            from tkinter import messagebox
+            
+            # Créer un service temporaire pour accéder au cache
+            temp_service = OllamaTranslationService(self.config.translation)
+            temp_service.clear_all_cache()
+            self.log("🗑️ Cache de traduction vidé")
+            messagebox.showinfo("Cache vidé", "Le cache de traduction a été vidé avec succès.")
+            
+        except Exception as e:
+            self.log(f"❌ Erreur lors du vidage du cache: {e}")
+            messagebox.showerror("Erreur", f"Erreur lors du vidage du cache: {e}")
+    
+    def on_model_changed(self, event=None):
+        """Gère le changement de modèle."""
+        new_model = self.selected_model.get()
+        self.log(f"🔄 Modèle changé: {new_model}")
+        
+        # Optionnel: Alerter sur l'impact du cache
+        from tkinter import messagebox
+        if hasattr(self, '_last_model') and self._last_model != new_model:
+            result = messagebox.askyesno(
+                "Changement de modèle",
+                f"Modèle changé: {new_model}\n\n"
+                "Le cache contient des traductions de l'ancien modèle.\n"
+                "Voulez-vous vider le cache pour éviter les conflits ?"
+            )
+            if result:
+                self.clear_translation_cache()
+        
+        self._last_model = new_model
     
 # Méthode d'installation supprimée - utiliser 'ollama pull model_name' manuellement
             
