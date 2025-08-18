@@ -25,7 +25,7 @@ class TranslationConfig:
     """Translation-specific configuration."""
     model: str = "gemma3:12b"
     max_retries: int = 5
-    timeout_seconds: int = 60
+    timeout_seconds: int = 120
     source_language: str = "auto"
     target_language: str = "fr"
 

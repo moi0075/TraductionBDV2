@@ -66,7 +66,7 @@ class MangaTranslationPipeline:
         
         self.image_processor = ImageProcessor(config.image_processing)
         
-        self.file_manager = FileManager(config.paths.base_input_dir.parent)
+        self.file_manager = FileManager(config.paths.base_output_dir)
         
         logger.info("MangaTranslationPipeline initialized")
     
@@ -299,8 +299,14 @@ class MangaTranslationPipeline:
             try:
                 rel_path = original_image_path.relative_to(self.config.paths.base_input_dir)
             except ValueError:
-                # If input is not under base input dir, use filename only
-                rel_path = Path(original_image_path.name)
+                # If input is not under base input dir, try to preserve at least 2 levels (manga/chapitre)
+                parts = original_image_path.parts
+                if len(parts) >= 3:  # Au moins parent/parent/file
+                    # Prendre les 2 derniers dossiers + le fichier
+                    rel_path = Path(parts[-3]) / parts[-2] / parts[-1]
+                else:
+                    # Fallback: use filename only
+                    rel_path = Path(original_image_path.name)
             
             # Créer le dossier translated_chapter s'il n'existe pas
             translated_chapter_dir = self.config.paths.base_output_dir / "translated_chapter"

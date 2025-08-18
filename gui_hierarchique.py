@@ -299,7 +299,7 @@ class HierarchicalMangaTranslator:
             # Scanner la structure hiérarchique
             structure_info = "📋 STRUCTURE DÉTECTÉE:\n\n"
             structure_info += f"📂 Source: {input_path}\n"
-            structure_info += f"📦 Sortie: {self.cbz_output_dir.get()}\n\n"
+            structure_info += f"📦 Sortie: {self.cbz_output_dir.get()}/cbz_output\n\n"
             
             manga_count = 0
             chapter_count = 0
@@ -393,11 +393,12 @@ class HierarchicalMangaTranslator:
             output_path = Path(self.cbz_output_dir.get())
             
             # Créer le dossier cbz_output s'il n'existe pas
-            output_path.mkdir(parents=True, exist_ok=True)
+            cbz_output_dir = output_path / "cbz_output"
+            cbz_output_dir.mkdir(parents=True, exist_ok=True)
             
             # Initialiser FileManager pour CBZ
             from src.core import FileManager
-            file_manager = FileManager(output_path.parent)
+            file_manager = FileManager(cbz_output_dir)
             
             # Collecter tous les chapitres
             all_chapters = []
@@ -413,7 +414,7 @@ class HierarchicalMangaTranslator:
                     image_files = list(chapter_dir.glob("*.png")) + list(chapter_dir.glob("*.jpg"))
                     if image_files:
                         # Créer le dossier manga dans cbz_output s'il n'existe pas
-                        manga_cbz_dir = output_path / manga_dir.name
+                        manga_cbz_dir = cbz_output_dir / manga_dir.name
                         manga_cbz_dir.mkdir(parents=True, exist_ok=True)
                         
                         cbz_output_path = manga_cbz_dir / f"{chapter_dir.name}.cbz"
@@ -947,18 +948,10 @@ class HierarchicalMangaTranslator:
             self.config.paths.base_input_dir = input_path
             self.config.paths.base_output_dir = output_path  # LE BON CHAMP !
             
-            # Aussi mettre à jour les autres chemins relatifs à output
-            self.config.paths.translated_dir = output_path / "translated_chapter"
-            self.config.paths.ocr_output_dir = output_path / "ocr_outputs"
-            self.config.paths.text_remove_output_dir = output_path / "text_remove_outputs"
-            self.config.paths.text_drawn_output_dir = output_path / "text_drawn_outputs"
-            self.config.paths.cbz_output_dir = output_path / "cbz_output"
+            # Les autres chemins sont gérés automatiquement par le pipeline
+            # basé sur base_output_dir (pas besoin de les définir explicitement)
             
             self.pipeline = MangaTranslationPipeline(self.config)
-            
-            # Mettre à jour le FileManager avec le nouveau base_path après création
-            from src.core import FileManager
-            self.pipeline.file_manager = FileManager(output_path)
             
             # Traitement de la sélection hiérarchique uniquement
             self._process_hierarchical_selection()
