@@ -16,6 +16,7 @@ from .config import ApplicationConfig
 from .models import ProcessingResult, ChapterResult, TextCluster, TranslationResult
 from .core import OCRService, TranslationService, ImageProcessor, FileManager
 from .core.translation_service import OllamaTranslationService
+from .core.ocr_filter_service import OllamaOCRFilterService
 from .exceptions import MangaTranslationError, OCRError, TranslationError, ImageProcessingError
 
 
@@ -47,9 +48,10 @@ class MangaTranslationPipeline:
     - Graceful degradation on failures
     """
     
-    def __init__(self, config: ApplicationConfig):
+    def __init__(self, config: ApplicationConfig, enable_ocr_filter: bool = False):
         self.config = config
         self.stats = PipelineStats()
+        self.enable_ocr_filter = enable_ocr_filter
         
         # Initialize services
         self.ocr_service = OCRService(
@@ -64,11 +66,17 @@ class MangaTranslationPipeline:
             cache_dir=config.paths.temp_dir / "translation_cache"
         )
         
+        # OCR filter service (optionnel)
+        self.ocr_filter_service = None
+        if enable_ocr_filter:
+            self.ocr_filter_service = OllamaOCRFilterService(config.translation)
+            logger.info("OCR filter service enabled")
+        
         self.image_processor = ImageProcessor(config.image_processing)
         
         self.file_manager = FileManager(config.paths.base_output_dir)
         
-        logger.info("MangaTranslationPipeline initialized")
+        logger.info(f"MangaTranslationPipeline initialized (OCR filter: {'enabled' if enable_ocr_filter else 'disabled'})")
     
     def _setup_output_directories(self) -> None:
         """Setup required output directories."""
@@ -127,6 +135,36 @@ class MangaTranslationPipeline:
                     success=True,
                     error_message="No text detected"
                 )
+            
+            # Step 1.5: Filter OCR artifacts if enabled
+            if self.enable_ocr_filter and self.ocr_filter_service:
+                print(f"🔍 FILTRAGE OCR ACTIVÉ - Analyse de {len(clusters)} clusters...")
+                filtered_clusters = self._filter_ocr_artifacts(clusters)
+                
+                if len(filtered_clusters) < len(clusters):
+                    print(f"🧹 FILTRAGE TERMINÉ: {len(filtered_clusters)}/{len(clusters)} clusters conservés")
+                    clusters = filtered_clusters
+                    
+                    if not clusters:
+                        print(f"❌ AUCUN CLUSTER VALIDE après filtrage dans {image_path.name}")
+                        logger.warning(f"No valid clusters after filtering in {image_path.name}")
+                        # Copy original image to output
+                        output_path = self._get_output_path(image_path)
+                        self.file_manager.safe_copy_file(image_path, output_path)
+                        
+                        processing_time = time.time() - page_start_time
+                        return ProcessingResult(
+                            image_path=image_path,
+                            text_clusters=[],
+                            translations={},
+                            processing_time=processing_time,
+                            success=True,
+                            error_message="No valid clusters after OCR filtering"
+                        )
+                else:
+                    print(f"✅ FILTRAGE TERMINÉ: Tous les {len(clusters)} clusters conservés")
+            else:
+                print(f"⚠️ FILTRAGE OCR DÉSACTIVÉ - Traitement de tous les {len(clusters)} clusters")
             
             # Step 2: Extract text region crops (in memory)
             cropped_images = self.image_processor.extract_text_region_crops(
@@ -282,6 +320,61 @@ class MangaTranslationPipeline:
                 continue
         
         return overlay_paths
+    
+    def _filter_ocr_artifacts(self, clusters: List[TextCluster]) -> List[TextCluster]:
+        """
+        Filter OCR artifacts using LLM.
+        
+        Args:
+            clusters: List of text clusters from OCR
+            
+        Returns:
+            List of filtered clusters (only real text)
+        """
+        if not self.ocr_filter_service or not clusters:
+            return clusters
+        
+        try:
+            # Convert TextCluster objects to dict format for LLM
+            clusters_dict = []
+            for cluster in clusters:
+                cluster_dict = {
+                    "cluster_id": cluster.cluster_id,
+                    "text": cluster.combined_text,
+                    "bbox": [
+                        float(cluster.bounding_box[0]),
+                        float(cluster.bounding_box[1]), 
+                        float(cluster.bounding_box[2]),
+                        float(cluster.bounding_box[3])
+                    ],
+                    "confidence": float(cluster.average_confidence),
+                    "num_regions": len(cluster.text_regions)
+                }
+                clusters_dict.append(cluster_dict)
+            
+            # Apply OCR filtering
+            filtered_dict = self.ocr_filter_service.filter_ocr_artifacts(clusters_dict)
+            
+            # Get only the real text clusters
+            real_text_dict = self.ocr_filter_service.get_real_text_clusters(filtered_dict)
+            
+            # Map back to TextCluster objects
+            real_cluster_ids = {cluster['cluster_id'] for cluster in real_text_dict}
+            
+            filtered_clusters = []
+            for cluster in clusters:
+                if cluster.cluster_id in real_cluster_ids:
+                    filtered_clusters.append(cluster)
+            
+            logger.info(f"OCR filtering: {len(filtered_clusters)}/{len(clusters)} clusters kept as real text")
+            
+            return filtered_clusters
+            
+        except Exception as e:
+            logger.error(f"OCR filtering failed: {e}")
+            logger.warning("Proceeding without filtering")
+            # Return original clusters if filtering fails
+            return clusters
 
     def _save_final_image(self, image_array: np.ndarray, original_image_path: Path) -> Path:
         """

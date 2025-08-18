@@ -78,12 +78,17 @@ class HierarchicalMangaTranslator:
         self.style.configure('Dark.Treeview.Heading', background=self.colors['bg_secondary'],
                            foreground=self.colors['text_primary'], font=('Segoe UI', 11, 'bold'))
         
+        # Checkbox sombre
+        self.style.configure('Dark.TCheckbutton', background=self.colors['bg_secondary'],
+                           foreground=self.colors['text_primary'], font=('Segoe UI', 10))
+        
     def setup_variables(self):
         """Initialise les variables."""
         self.input_dir = tk.StringVar(value="inputs/scans")
         self.output_dir = tk.StringVar(value="outputs")
         self.selected_model = tk.StringVar(value="gemma3:12b")  # Modèle par défaut
         self._last_model = "gemma3:12b"  # Pour détecter les changements
+        self.enable_ocr_filter = tk.BooleanVar(value=False)  # Filtrage OCR désactivé par défaut
         self.processing = False
         self.progress_var = tk.DoubleVar()
         self.status_var = tk.StringVar(value="Prêt - Sélection hiérarchique en cascade")
@@ -554,6 +559,27 @@ class HierarchicalMangaTranslator:
         ttk.Button(model_frame, text="🔄 Actualiser", 
                   command=self.refresh_models, style='Success.TButton').pack(side="right")
         
+        # OCR Filter option
+        filter_frame = ttk.Frame(config_frame, style='Dark.TFrame')
+        filter_frame.pack(fill="x", pady=(10, 0))
+        
+        ttk.Label(filter_frame, text="🔍 Filtrage OCR:", 
+                 style='Header.TLabel').pack(side="left", padx=(0, 10))
+        
+        self.ocr_filter_check = ttk.Checkbutton(filter_frame, 
+                                              text="Utiliser le LLM pour filtrer les artefacts OCR",
+                                              variable=self.enable_ocr_filter,
+                                              style='Dark.TCheckbutton')
+        self.ocr_filter_check.pack(side="left", padx=(0, 10))
+        
+        # Info sur le filtrage
+        filter_info = ttk.Label(filter_frame, 
+                              text="(Filtre les symboles parasites détectés par l'OCR)",
+                              style='Dark.TLabel', 
+                              foreground=self.colors['text_secondary'],
+                              font=('Segoe UI', 9))
+        filter_info.pack(side="left")
+        
         
     def create_hierarchical_section(self, parent):
         """Crée la section avec arbre hiérarchique."""
@@ -972,7 +998,8 @@ class HierarchicalMangaTranslator:
         preview = f"SÉLECTION HIÉRARCHIQUE CASCADE\n"
         preview += f"Source: {self.input_dir.get()}\n"
         preview += f"Sortie: {self.output_dir.get()}\n"
-        preview += f"Modèle: {self.selected_model.get()}\n\n"
+        preview += f"Modèle: {self.selected_model.get()}\n"
+        preview += f"Filtrage OCR: {'✅ Activé' if self.enable_ocr_filter.get() else '❌ Désactivé'}\n\n"
         preview += f"Sélection:\n"
         preview += f"• {manga_count} manga(s) complets\n"
         preview += f"• {chapter_count} chapitre(s) individuels\n" 
@@ -1038,7 +1065,10 @@ class HierarchicalMangaTranslator:
             # Les autres chemins sont gérés automatiquement par le pipeline
             # basé sur base_output_dir (pas besoin de les définir explicitement)
             
-            self.pipeline = MangaTranslationPipeline(self.config)
+            self.pipeline = MangaTranslationPipeline(
+                self.config, 
+                enable_ocr_filter=self.enable_ocr_filter.get()
+            )
             
             # Traitement de la sélection hiérarchique uniquement
             self._process_hierarchical_selection()
