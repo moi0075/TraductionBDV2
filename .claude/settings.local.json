@@ -11,7 +11,9 @@
       "Bash(dir \"outputs\\translated_chapter\\records-of-the-swordsman-scholar\\chapitre_100\"\" /B)",
       "Bash(del gui_app.py gui_modern.py gui_ultra_modern.py)",
       "Bash(timeout:*)",
-      "Bash(cp:*)"
+      "Bash(cp:*)",
+      "Bash(del \"C:\\Users\\teo\\Desktop\\DEV\\TraductionBDV2\\test_stop_mechanism.py\")",
+      "Bash(del \"C:\\Users\\teo\\Desktop\\DEV\\TraductionBDV2\\test_italian_translation.py\")"
     ],
     "deny": [],
     "ask": []

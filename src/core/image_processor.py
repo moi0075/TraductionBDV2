@@ -4,6 +4,8 @@ Image processing service with robust error handling and optimization.
 
 import logging
 import os
+import re
+import platform
 from typing import Tuple, List, Optional, Union, Dict
 from pathlib import Path
 import time
@@ -17,6 +19,222 @@ from ..exceptions import ImageProcessingError, ValidationError, FileSystemError
 
 
 logger = logging.getLogger(__name__)
+
+
+def detect_text_script(text: str) -> str:
+    """
+    Détecte le script principal d'un texte.
+    
+    Returns:
+        Script name: 'latin', 'chinese', 'japanese', 'korean', 'arabic', 'cyrillic', etc.
+    """
+    if not text or not text.strip():
+        return 'latin'
+    
+    # Compter les caractères par script
+    scripts = {
+        'chinese': 0,
+        'japanese_hiragana': 0, 
+        'japanese_katakana': 0,
+        'korean': 0,
+        'arabic': 0,
+        'cyrillic': 0,
+        'latin': 0
+    }
+    
+    for char in text:
+        code_point = ord(char)
+        
+        # Chinois (CJK Unified Ideographs)
+        if (0x4E00 <= code_point <= 0x9FFF or        # CJK Unified Ideographs
+            0x3400 <= code_point <= 0x4DBF or        # CJK Extension A
+            0xF900 <= code_point <= 0xFAFF):         # CJK Compatibility Ideographs
+            scripts['chinese'] += 1
+            
+        # Japonais Hiragana
+        elif 0x3040 <= code_point <= 0x309F:
+            scripts['japanese_hiragana'] += 1
+            
+        # Japonais Katakana
+        elif (0x30A0 <= code_point <= 0x30FF or     # Katakana
+              0xFF65 <= code_point <= 0xFF9F):       # Half-width Katakana
+            scripts['japanese_katakana'] += 1
+            
+        # Coréen (Hangul)
+        elif (0xAC00 <= code_point <= 0xD7AF or     # Hangul Syllables
+              0x1100 <= code_point <= 0x11FF or     # Hangul Jamo
+              0x3130 <= code_point <= 0x318F):      # Hangul Compatibility Jamo
+            scripts['korean'] += 1
+            
+        # Arabe
+        elif (0x0600 <= code_point <= 0x06FF or     # Arabic
+              0x0750 <= code_point <= 0x077F or     # Arabic Supplement
+              0xFB50 <= code_point <= 0xFDFF or     # Arabic Presentation Forms-A
+              0xFE70 <= code_point <= 0xFEFF):      # Arabic Presentation Forms-B
+            scripts['arabic'] += 1
+            
+        # Cyrillique
+        elif (0x0400 <= code_point <= 0x04FF or     # Cyrillic
+              0x0500 <= code_point <= 0x052F):      # Cyrillic Supplement
+            scripts['cyrillic'] += 1
+            
+        # Latin (et autres caractères de base)
+        elif (0x0020 <= code_point <= 0x007F or     # Basic Latin
+              0x00A0 <= code_point <= 0x00FF or     # Latin-1 Supplement
+              0x0100 <= code_point <= 0x017F or     # Latin Extended-A
+              0x0180 <= code_point <= 0x024F):      # Latin Extended-B
+            scripts['latin'] += 1
+    
+    # Trouver le script majoritaire
+    if scripts['chinese'] > 0:
+        return 'chinese'
+    elif scripts['japanese_hiragana'] > 0 or scripts['japanese_katakana'] > 0:
+        return 'japanese'  
+    elif scripts['korean'] > 0:
+        return 'korean'
+    elif scripts['arabic'] > 0:
+        return 'arabic'
+    elif scripts['cyrillic'] > 0:
+        return 'cyrillic'
+    else:
+        return 'latin'
+
+
+def get_system_font_for_script(script: str, size: int, fallback_path: Optional[str] = None) -> ImageFont.FreeTypeFont:
+    """
+    Obtient une police système appropriée pour un script donné.
+    
+    Args:
+        script: Script détecté ('latin', 'chinese', 'japanese', 'korean', etc.)
+        size: Taille de police
+        fallback_path: Chemin vers la police de fallback par défaut
+        
+    Returns:
+        Police chargée
+    """
+    system = platform.system()
+    font_paths = []
+    
+    # Polices selon le script et le système
+    if script == 'chinese':
+        if system == "Windows":
+            font_paths = [
+                "C:/Windows/Fonts/simsun.ttc",     # SimSun
+                "C:/Windows/Fonts/simhei.ttf",     # SimHei  
+                "C:/Windows/Fonts/msyh.ttc",       # Microsoft YaHei
+                "C:/Windows/Fonts/simkai.ttf",     # KaiTi
+            ]
+        elif system == "Darwin":  # macOS
+            font_paths = [
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/STHeiti Light.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            ]
+        else:  # Linux
+            font_paths = [
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            ]
+            
+    elif script == 'japanese':
+        if system == "Windows":
+            font_paths = [
+                "C:/Windows/Fonts/msgothic.ttc",   # MS Gothic
+                "C:/Windows/Fonts/msmincho.ttc",   # MS Mincho
+                "C:/Windows/Fonts/meiryo.ttc",     # Meiryo
+            ]
+        elif system == "Darwin":
+            font_paths = [
+                "/System/Library/Fonts/Hiragino Sans.ttc",
+                "/System/Library/Fonts/Hiragino Mincho ProN.ttc",
+            ]
+        else:
+            font_paths = [
+                "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            ]
+            
+    elif script == 'korean':
+        if system == "Windows":
+            font_paths = [
+                "C:/Windows/Fonts/malgun.ttf",     # Malgun Gothic
+                "C:/Windows/Fonts/gulim.ttc",      # Gulim
+            ]
+        elif system == "Darwin":
+            font_paths = [
+                "/System/Library/Fonts/Apple SD Gothic Neo.ttc",
+            ]
+        else:
+            font_paths = [
+                "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            ]
+            
+    elif script == 'arabic':
+        if system == "Windows":
+            font_paths = [
+                "C:/Windows/Fonts/tahoma.ttf",
+                "C:/Windows/Fonts/arial.ttf",
+            ]
+        elif system == "Darwin":
+            font_paths = [
+                "/System/Library/Fonts/Geeza Pro.ttc",
+            ]
+        else:
+            font_paths = [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            ]
+            
+    elif script == 'cyrillic':
+        if system == "Windows":
+            font_paths = [
+                "C:/Windows/Fonts/arial.ttf",
+                "C:/Windows/Fonts/calibri.ttf",
+            ]
+        elif system == "Darwin":
+            font_paths = [
+                "/System/Library/Fonts/Helvetica.ttc",
+            ]
+        else:
+            font_paths = [
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            ]
+    
+    # Pour latin ou si pas de police spécifique trouvée, essayer la police personnalisée d'abord
+    if script == 'latin' and fallback_path:
+        font_paths.insert(0, fallback_path)
+    
+    # Fallbacks universels
+    if system == "Windows":
+        font_paths.extend([
+            "C:/Windows/Fonts/arial.ttf",
+            "C:/Windows/Fonts/calibri.ttf",
+            "C:/Windows/Fonts/tahoma.ttf",
+        ])
+    elif system == "Darwin":
+        font_paths.extend([
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/System/Library/Fonts/Arial.ttf",
+        ])
+    else:
+        font_paths.extend([
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ])
+    
+    # Essayer de charger les polices dans l'ordre
+    for font_path in font_paths:
+        if os.path.exists(font_path):
+            try:
+                font = ImageFont.truetype(font_path, size)
+                logger.debug(f"Loaded {script} font: {font_path} at size {size}")
+                return font
+            except Exception as e:
+                logger.debug(f"Failed to load font {font_path}: {e}")
+                continue
+    
+    # Fallback final vers la police par défaut
+    logger.warning(f"No suitable {script} font found, using default")
+    return ImageFont.load_default()
 
 
 class ImageProcessor:
@@ -414,14 +632,10 @@ class ImageProcessor:
             pil_image = Image.fromarray(image_array)
             draw = ImageDraw.Draw(pil_image)
             
-            # Load font
-            try:
-                font = ImageFont.truetype(str(font_path), font_size)
-                logger.debug(f"Loaded font {font_path} with size {font_size}")
-            except Exception as e:
-                # Fallback to default font
-                font = ImageFont.load_default()
-                logger.warning(f"Could not load font {font_path}: {e}, using default")
+            # Load font based on text script
+            script = detect_text_script(text)
+            font = get_system_font_for_script(script, font_size, str(font_path))
+            logger.debug(f"Loaded {script} font with size {font_size}")
             
             # Get image dimensions
             img_width, img_height = pil_image.size
@@ -510,14 +724,15 @@ class ImageProcessor:
                     text = translation.translated_text
                     print(f"   📝 Texte à dessiner: '{text}'")
                     
-                    # Load font  
-                    try:
-                        font = ImageFont.truetype("inputs/fonts/Komika Text-FontZillion/Fonts/komtxtb_.ttf", 60)
-                    except:
-                        try:
-                            font = ImageFont.truetype("arial.ttf", 40)
-                        except:
-                            font = ImageFont.load_default()
+                    # Load font based on text script
+                    script = detect_text_script(text)
+                    print(f"   🔤 Script détecté: {script} pour '{text[:30]}{'...' if len(text) > 30 else ''}'")
+                    
+                    font = get_system_font_for_script(
+                        script, 
+                        60, 
+                        "inputs/fonts/Komika Text-FontZillion/Fonts/komtxtb_.ttf"
+                    )
                     
                     # Calculer le centre de la région
                     center_x = (x1 + x2) // 2
@@ -654,18 +869,15 @@ class ImageProcessor:
         chosen_base_height = None
         chosen_spacing = None
 
+        # Détection du script et sélection de la police appropriée
+        script = detect_text_script(text)
+        fallback_font_path = "inputs/fonts/Komika Text-FontZillion/Fonts/komtxtb_.ttf"
+        
         size = initial_font_size
-        font_path = "inputs/fonts/Komika Text-FontZillion/Fonts/komtxtb_.ttf"
         
         while size >= min_font_size:
-            try:
-                font = ImageFont.truetype(font_path, size)
-            except Exception:
-                # Fallback vers police par défaut
-                try:
-                    font = ImageFont.truetype("arial.ttf", size)
-                except:
-                    font = ImageFont.load_default()
+            # Utiliser la fonction de détection de script pour choisir la police
+            font = get_system_font_for_script(script, size, fallback_font_path)
 
             lines = split_text_lines_for_font(font)
             if not lines:
@@ -705,10 +917,7 @@ class ImageProcessor:
 
         # Si aucune taille convenable trouvée -> utiliser min_font_size
         if chosen_font is None:
-            try:
-                chosen_font = ImageFont.truetype(font_path, max(min_font_size, 8))
-            except:
-                chosen_font = ImageFont.load_default()
+            chosen_font = get_system_font_for_script(script, max(min_font_size, 8), fallback_font_path)
             chosen_lines = split_text_lines_for_font(chosen_font)
             chosen_base_height, chosen_spacing, chosen_line_height = calculate_line_metrics(chosen_font)
 
@@ -853,33 +1062,36 @@ class ImageProcessor:
         
         current_size = initial_size
         
+        # Détection du script pour choisir la bonne police
+        script = detect_text_script(text)
+        
         while current_size >= min_size:
+            # Utiliser la fonction de détection de script
+            font = get_system_font_for_script(script, current_size, str(font_path))
+            
+            # Split text into lines that fit within max_width
+            lines = self._wrap_text(text, font, max_width, draw)
+            
+            if not lines:
+                current_size -= 1
+                continue
+            
             try:
-                font = ImageFont.truetype(str(font_path), current_size)
-                
-                # Split text into lines that fit within max_width
-                lines = self._wrap_text(text, font, max_width, draw)
-                
-                if not lines:
-                    current_size -= 1
-                    continue
-                
                 # Calculate total height needed
                 line_height = self._get_line_height(font, draw)
                 total_height = len(lines) * line_height * (1 + self.config.line_spacing_percent / 100)
                 
                 if total_height <= max_height:
                     return font, lines
-                
-                current_size -= 1
-            
+                    
             except Exception as e:
                 logger.warning(f"Font loading failed for size {current_size}: {e}")
-                current_size -= 1
+            
+            current_size -= 1
         
         # Fallback to minimum size
         try:
-            font = ImageFont.truetype(str(font_path), max(min_size, 8))
+            font = get_system_font_for_script(script, max(min_size, 8), str(font_path))
             lines = self._wrap_text(text, font, max_width, draw)
             return font, lines
         except Exception as e:

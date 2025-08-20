@@ -180,8 +180,33 @@ class OllamaTranslationService(TranslationServiceInterface):
             if len(text) > max_length:
                 logger.warning(f"Text at index {i} is very long ({len(text)} chars): {text[:50]}...")
     
+    def _get_language_full_name(self, language_code: str) -> str:
+        """Convert language code to full language name for better LLM understanding."""
+        language_mapping = {
+            "auto": "automatically detected language",
+            "fr": "French",
+            "en": "English", 
+            "es": "Spanish",
+            "de": "German",
+            "it": "Italian",
+            "pt": "Portuguese",
+            "ru": "Russian",
+            "ja": "Japanese",
+            "ko": "Korean",
+            "zh": "Chinese",
+            "ar": "Arabic",
+            "hi": "Hindi",
+            "th": "Thai",
+            "vi": "Vietnamese"
+        }
+        return language_mapping.get(language_code.lower(), language_code)
+    
     def _build_translation_prompt(self, texts: List[str], source_lang: str, target_lang: str, context: Optional[str] = None) -> tuple[str, str]:
         """Build the translation prompt and system prompt with optional context."""
+        # Convert language codes to full names for better LLM understanding
+        source_lang_full = self._get_language_full_name(source_lang)
+        target_lang_full = self._get_language_full_name(target_lang)
+        
         # Clean texts and remove OCR artifacts
         cleaned_texts = []
         for text in texts:
@@ -197,7 +222,7 @@ class OllamaTranslationService(TranslationServiceInterface):
             context_part = f"\n{context}\n\n"
         
         prompt = (
-            f"You translate text from {source_lang} to {target_lang} in a natural and fluent style for webtoon/manga dialogue."
+            f"You translate text from {source_lang_full} to {target_lang_full} in a natural and fluent style for webtoon/manga dialogue."
             f"{context_part}"
             "Instructions: ONLY output a JSON list containing the translations of the given texts, in natural and fluent dialogue. "
             "Do not add explanations, notes, line breaks, or extra formatting. Remove or ignore any OCR artifacts. "
@@ -211,7 +236,7 @@ class OllamaTranslationService(TranslationServiceInterface):
             context_awareness = " Use the provided story context to ensure translations are contextually appropriate."
         
         system_prompt = (
-            f"You are a professional translator specializing in manga/webtoon dialogue from {source_lang} to {target_lang}. "
+            f"You are a professional translator specializing in manga/webtoon dialogue from {source_lang_full} to {target_lang_full}. "
             f"ONLY output a JSON list containing the translations. The list must have exactly {len(cleaned_texts)} elements. "
             f"Use natural, conversational language appropriate for comic dialogue.{context_awareness}"
         )
@@ -329,6 +354,10 @@ class OllamaTranslationService(TranslationServiceInterface):
             ValidationError: If input is invalid
         """
         start_time = time.time()
+        
+        # DEBUG: Log des paramètres de traduction reçus
+        logger.info(f"🌍 TRANSLATION_SERVICE: Traduction {source_lang} → {target_lang} pour {len(texts)} textes")
+        
         self._validate_texts(texts)
         
         # Check cache first
@@ -342,6 +371,15 @@ class OllamaTranslationService(TranslationServiceInterface):
         logger.info(f"Translating {len(texts)} texts from {source_lang} to {target_lang}{context_info}")
         
         prompt, system_prompt = self._build_translation_prompt(texts, source_lang, target_lang, context)
+        
+        # DEBUG: Affichage des prompts pour debug
+        print(f"\n🤖 === DEBUG: PROMPTS ENVOYÉS AU LLM ===")
+        print(f"📋 SYSTEM PROMPT:")
+        print(f"   {system_prompt}")
+        print(f"💬 USER PROMPT:")
+        print(f"   {prompt}")
+        print(f"🤖 === FIN DEBUG PROMPTS ===\n")
+        
         last_exception = None
         
         # Retry logic with exponential backoff

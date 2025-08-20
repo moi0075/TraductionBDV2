@@ -53,6 +53,7 @@ class MangaTranslationPipeline:
         self.config = config
         self.stats = PipelineStats()
         self.enable_ocr_filter = enable_ocr_filter
+        self._stop_requested = False  # Flag for stopping processing
         
         # Initialize services
         self.ocr_service = OCRService(
@@ -70,7 +71,7 @@ class MangaTranslationPipeline:
         # OCR filter service (optionnel)
         self.ocr_filter_service = None
         if enable_ocr_filter:
-            self.ocr_filter_service = OllamaOCRFilterService(config.translation)
+            self.ocr_filter_service = OllamaOCRFilterService(config.ocr_filter)
             logger.info("OCR filter service enabled")
         
         # Context service for manga story context
@@ -81,6 +82,47 @@ class MangaTranslationPipeline:
         self.file_manager = FileManager(config.paths.base_output_dir)
         
         logger.info(f"MangaTranslationPipeline initialized (OCR filter: {'enabled' if enable_ocr_filter else 'disabled'})")
+    
+    def request_stop(self):
+        """Request pipeline to stop processing."""
+        self._stop_requested = True
+        logger.info("Stop requested for pipeline")
+    
+    def is_stop_requested(self) -> bool:
+        """Check if stop has been requested."""
+        return self._stop_requested
+    
+    def reset_stop_flag(self):
+        """Reset stop flag for new processing."""
+        self._stop_requested = False
+    
+    def _check_stop_and_return_early(self, operation_name: str = "operation") -> bool:
+        """Check if stop is requested and log if true."""
+        if self._stop_requested:
+            logger.info(f"Processing stopped during {operation_name}")
+            return True
+        return False
+    
+    def _validate_processing_prerequisites(self, chapter_path: Path, image_files: List[Path]) -> bool:
+        """Validate prerequisites for processing and log issues."""
+        if not image_files:
+            logger.warning(f"No image files found in chapter: {chapter_path.name}")
+            return False
+        
+        if self._check_stop_and_return_early(f"prerequisite validation for {chapter_path.name}"):
+            return False
+        
+        logger.debug(f"Processing prerequisites validated for {chapter_path.name}: {len(image_files)} images")
+        return True
+    
+    def _update_statistics(self, total_pages: int, successful_pages: int, failed_pages: int, processing_time: float):
+        """Update pipeline statistics atomically."""
+        self.stats.total_pages += total_pages
+        self.stats.successful_pages += successful_pages
+        self.stats.failed_pages += failed_pages
+        self.stats.total_processing_time += processing_time
+        
+        logger.debug(f"Statistics updated: +{total_pages} pages, +{successful_pages} successful, +{processing_time:.2f}s")
     
     def _setup_output_directories(self) -> None:
         """Setup required output directories."""
@@ -108,6 +150,17 @@ class MangaTranslationPipeline:
         """
         page_start_time = time.time()
         
+        # Check for stop request at the beginning
+        if self._check_stop_and_return_early(f"page processing: {image_path.name}"):
+            return ProcessingResult(
+                image_path=image_path,
+                text_clusters=[],
+                translations={},
+                processing_time=0.0,
+                success=False,
+                error_message="Processing stopped by user request"
+            )
+        
         try:
             logger.info(f"Processing page: {image_path.name}")
             
@@ -117,12 +170,15 @@ class MangaTranslationPipeline:
                 self.config.image_processing.max_image_size
             )
             
+            print(f"🔍 DEBUG - Avant OCR, modèle configuré: {self.ocr_service.config.language}")
+            
             clusters = self.ocr_service.process_image(
                 image_array,
                 self.config.image_processing.cluster_margin_factor
             )
             
             print(f"🔍 OCR DÉTECTÉ {len(clusters)} CLUSTERS dans {image_path.name}")
+            print(f"🔍 DEBUG - Après OCR, modèle utilisé: {self.ocr_service.config.language}")
             
             if not clusters:
                 print(f"❌ AUCUN TEXTE DÉTECTÉ dans {image_path.name}")
@@ -180,6 +236,22 @@ class MangaTranslationPipeline:
             patch_images = self.image_processor.generate_text_removal_patches_memory(
                 cropped_images
             )
+            
+            # Check for stop request before translation (potentially long operation)
+            if self._check_stop_and_return_early(f"translation for page: {image_path.name}"):
+                # Copy original image to output before returning
+                output_path = self._get_output_path(image_path)
+                self.file_manager.safe_copy_file(image_path, output_path)
+                
+                processing_time = time.time() - page_start_time
+                return ProcessingResult(
+                    image_path=image_path,
+                    text_clusters=clusters,
+                    translations={},
+                    processing_time=processing_time,
+                    success=False,
+                    error_message="Processing stopped before translation"
+                )
             
             # Step 4: Translate text clusters with context
             translations = self._translate_clusters(clusters, context)
@@ -248,6 +320,10 @@ class MangaTranslationPipeline:
         try:
             # Extract texts from clusters
             texts = [cluster.combined_text for cluster in clusters]
+            
+            # DEBUG: Afficher les langues utilisées pour la traduction
+            print(f"🔤 DEBUG PIPELINE - Langues utilisées: {self.config.translation.source_language} → {self.config.translation.target_language}")
+            print(f"🔍 DEBUG PIPELINE - Modèle OCR configuré: {self.config.ocr.language}")
             
             # Perform batch translation with context
             translation_results = self.translation_service.translate_batch(
@@ -526,9 +602,18 @@ class MangaTranslationPipeline:
         
         logger.info(f"Processing chapter: {chapter_path.name} ({len(image_files)} pages)")
         
+        # Validate prerequisites early
+        if not self._validate_processing_prerequisites(chapter_path, image_files):
+            return ChapterResult(
+                chapter_name=chapter_path.name,
+                chapter_path=chapter_path,
+                pages=[],
+                cbz_path=None,
+                total_processing_time=time.time() - chapter_start_time
+            )
+        
         # Get story context for this chapter
         context = self._get_chapter_context(chapter_path)
-        context_info = f" (with context)" if context else ""
         logger.info(f"Chapter context: {'found' if context else 'not found'}")
         
         # Setup output directories
@@ -543,29 +628,53 @@ class MangaTranslationPipeline:
                                  for img_path in image_files}
                 
                 for future in concurrent.futures.as_completed(future_to_path):
-                    result = future.result()
-                    page_results.append(result)
+                    # Check for stop request before getting result
+                    if self._check_stop_and_return_early("parallel chapter processing"):
+                        # Cancel remaining futures
+                        for f in future_to_path:
+                            f.cancel()
+                        break
+                    
+                    try:
+                        result = future.result(timeout=30)  # Add timeout for responsiveness
+                        page_results.append(result)
+                    except concurrent.futures.TimeoutError:
+                        logger.warning(f"Page processing timed out for {future_to_path.get(future, 'unknown')}")
+                        continue
+                    except Exception as e:
+                        logger.error(f"Error processing page {future_to_path.get(future, 'unknown')}: {e}")
+                        continue
         else:
             # Sequential processing with context
             for image_file in image_files:
+                # Check for stop request
+                if self._check_stop_and_return_early("sequential chapter processing"):
+                    break
+                    
                 result = self._process_single_page(image_file, context)
                 page_results.append(result)
         
-        # Sort results by original order
-        page_results.sort(key=lambda r: str(r.image_path))
+        # Sort results by natural order (page1, page2, ..., page10, page11)
+        def natural_sort_key(path_str: str):
+            import re
+            try:
+                return [int(text) if text.isdigit() else text.lower() 
+                       for text in re.split(r'(\d+)', Path(path_str).name)]
+            except Exception:
+                return [Path(path_str).name.lower()]
+        
+        page_results.sort(key=lambda r: natural_sort_key(str(r.image_path)))
         
         # Generate CBZ file (optionnel - créé à la demande)
         cbz_path = None
         
-        # Calculate statistics
+        # Calculate statistics efficiently
         successful_pages = sum(1 for r in page_results if r.success)
+        failed_pages = len(page_results) - successful_pages
         total_time = time.time() - chapter_start_time
         
-        # Update global statistics
-        self.stats.total_pages += len(page_results)
-        self.stats.successful_pages += successful_pages
-        self.stats.failed_pages += len(page_results) - successful_pages
-        self.stats.total_processing_time += total_time
+        # Update global statistics atomically
+        self._update_statistics(len(page_results), successful_pages, failed_pages, total_time)
         
         logger.info(f"Chapter {chapter_path.name} completed: {successful_pages}/{len(page_results)} pages successful in {total_time:.2f}s")
         
@@ -621,6 +730,10 @@ class MangaTranslationPipeline:
         
         try:
             for chapter_path, image_files in self.file_manager.iterate_manga_structure(self.config.paths.base_input_dir):
+                # Check for stop request
+                if self._check_stop_and_return_early("manga series processing"):
+                    break
+                    
                 # Filter by series name if specified
                 if series_name and chapter_path.parent.name != series_name:
                     continue

@@ -4,7 +4,7 @@ OCR Service with robust error handling and caching.
 
 import logging
 import time
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Dict
 from pathlib import Path
 import hashlib
 import pickle
@@ -52,36 +52,164 @@ class OCRService(OCRServiceInterface):
         self.config = config
         self.enable_caching = enable_caching
         self.cache_dir = cache_dir or Path("temp/ocr_cache")
-        self._ocr_engine = None
+        self._ocr_engines = {}  # Cache des moteurs OCR par langue
         
         if enable_caching:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
         
         logger.info(f"OCRService initialized with config: {config}")
     
-    @property
-    def ocr_engine(self) -> PaddleOCR:
-        """Lazy initialization of OCR engine."""
-        if self._ocr_engine is None:
+    def get_ocr_engine(self, lang: str = None) -> PaddleOCR:
+        """Lazy initialization of OCR engine for specific language."""
+        target_lang = lang or self.config.language
+        
+        if target_lang not in self._ocr_engines:
             try:
-                self._ocr_engine = PaddleOCR(
+                self._ocr_engines[target_lang] = PaddleOCR(
                     use_doc_orientation_classify=self.config.use_doc_orientation_classify,
                     use_doc_unwarping=self.config.use_doc_unwarping,
                     use_textline_orientation=self.config.use_textline_orientation,
-                    lang=self.config.language
+                    lang=target_lang
                 )
-                logger.info("OCR engine initialized successfully")
+                logger.info(f"OCR engine initialized successfully for language: {target_lang}")
             except Exception as e:
-                logger.error(f"Failed to initialize OCR engine: {e}")
-                raise OCRError(f"OCR engine initialization failed: {e}")
+                logger.error(f"Failed to initialize OCR engine for {target_lang}: {e}")
+                raise OCRError(f"OCR engine initialization failed for {target_lang}: {e}")
         
-        return self._ocr_engine
+        return self._ocr_engines[target_lang]
+
+    @property
+    def ocr_engine(self) -> PaddleOCR:
+        """Backward compatibility property."""
+        return self.get_ocr_engine()
     
-    def _generate_cache_key(self, image: np.ndarray) -> str:
-        """Generate a unique cache key for an image."""
+    def _evaluate_ocr_quality(self, results: List[List]) -> Dict[str, float]:
+        """
+        Évalue la qualité des résultats OCR pour déterminer si le bon modèle a été utilisé.
+        
+        Returns:
+            Dict avec métriques de qualité: text_count, avg_confidence, total_chars
+        """
+        if not results:
+            return {"text_count": 0, "avg_confidence": 0.0, "total_chars": 0}
+        
+        total_confidence = 0.0
+        text_count = 0
+        total_chars = 0
+        
+        for result in results:
+            if len(result) >= 2 and result[1]:  # Vérifier qu'il y a du texte
+                text = result[1][0] if isinstance(result[1], list) and result[1] else str(result[1])
+                confidence = result[1][1] if isinstance(result[1], list) and len(result[1]) > 1 else 0.8
+                
+                if text and text.strip():
+                    total_confidence += confidence
+                    text_count += 1
+                    total_chars += len(text.strip())
+        
+        avg_confidence = total_confidence / text_count if text_count > 0 else 0.0
+        
+        return {
+            "text_count": text_count,
+            "avg_confidence": avg_confidence,
+            "total_chars": total_chars
+        }
+    
+    def _detect_script_from_text(self, text: str) -> str:
+        """Détecte le script principal d'un texte (réutilise la logique du image_processor)."""
+        if not text or not text.strip():
+            return 'latin'
+        
+        scripts = {'chinese': 0, 'japanese': 0, 'korean': 0, 'latin': 0}
+        
+        for char in text:
+            code_point = ord(char)
+            
+            if (0x4E00 <= code_point <= 0x9FFF or 0x3400 <= code_point <= 0x4DBF or 0xF900 <= code_point <= 0xFAFF):
+                scripts['chinese'] += 1
+            elif (0x3040 <= code_point <= 0x309F or 0x30A0 <= code_point <= 0x30FF or 0xFF65 <= code_point <= 0xFF9F):
+                scripts['japanese'] += 1
+            elif (0xAC00 <= code_point <= 0xD7AF or 0x1100 <= code_point <= 0x11FF or 0x3130 <= code_point <= 0x318F):
+                scripts['korean'] += 1
+            elif (0x0020 <= code_point <= 0x007F or 0x00A0 <= code_point <= 0x00FF or 0x0100 <= code_point <= 0x017F):
+                scripts['latin'] += 1
+        
+        max_script = max(scripts.keys(), key=lambda k: scripts[k])
+        return max_script if scripts[max_script] > 0 else 'latin'
+    
+    def _auto_detect_best_ocr_model(self, image: np.ndarray) -> Tuple[str, List[TextRegion]]:
+        """
+        Détecte automatiquement le meilleur modèle OCR pour une image.
+        
+        Returns:
+            Tuple (meilleur_modèle, régions_de_texte)
+        """
+        logger.info("🔍 Auto-détection du modèle OCR optimal...")
+        
+        best_model = None
+        best_results = []
+        best_score = 0.0
+        
+        models_to_try = self.config.fallback_models if self.config.fallback_models else ["fr", "ch", "japan", "korean", "en"]
+        
+        for model in models_to_try:
+            try:
+                logger.info(f"🧪 Test du modèle OCR: {model}")
+                
+                # Obtenir le moteur OCR pour ce modèle
+                ocr_engine = self.get_ocr_engine(model)
+                
+                # Faire l'OCR
+                try:
+                    results = ocr_engine.ocr(image)
+                except TypeError as e:
+                    if 'cls' in str(e):
+                        results = ocr_engine.ocr(image, cls=False)
+                    else:
+                        raise
+                if not results or not results[0]:
+                    continue
+                
+                # Évaluer la qualité
+                quality = self._evaluate_ocr_quality(results[0])
+                
+                # Score composite : nombre de textes trouvés + confiance + longueur
+                composite_score = (
+                    quality["text_count"] * 2.0 +  # Priorité au nombre de textes détectés
+                    quality["avg_confidence"] * 1.0 +
+                    min(quality["total_chars"] / 100.0, 2.0)  # Bonus pour texte plus long (plafonné)
+                )
+                
+                logger.info(f"   📊 {model}: {quality['text_count']} textes, confiance {quality['avg_confidence']:.2f}, score {composite_score:.2f}")
+                
+                if composite_score > best_score:
+                    best_score = composite_score
+                    best_model = model
+                    best_results = results[0]
+                    
+            except Exception as e:
+                logger.warning(f"Erreur avec le modèle {model}: {e}")
+                continue
+        
+        if best_model:
+            logger.info(f"✅ Meilleur modèle détecté: {best_model} (score: {best_score:.2f})")
+            # Convertir les résultats en TextRegions
+            regions = self._parse_ocr_results(best_results)
+            return best_model, regions
+        else:
+            logger.warning("❌ Aucun modèle OCR n'a donné de résultats satisfaisants, utilisation du modèle par défaut")
+            # Fallback vers le modèle français
+            ocr_engine = self.get_ocr_engine("fr")
+            results = ocr_engine.ocr(image, cls=False)
+            regions = self._parse_ocr_results(results[0] if results and results[0] else [])
+            return "fr", regions
+    
+    def _generate_cache_key(self, image: np.ndarray, lang: str = None) -> str:
+        """Generate a unique cache key for an image and language."""
         image_hash = hashlib.sha256(image.tobytes()).hexdigest()
         config_hash = hashlib.sha256(str(self.config).encode()).hexdigest()
-        return f"{image_hash}_{config_hash}"
+        lang_hash = lang or self.config.language
+        return f"{image_hash}_{config_hash}_{lang_hash}"
     
     def _load_from_cache(self, cache_key: str) -> Optional[List[TextRegion]]:
         """Load OCR results from cache."""
@@ -322,13 +450,52 @@ class OCRService(OCRServiceInterface):
         
         last_exception = None
         
+        # Auto-detection de script activée
+        if self.config.auto_detect_script and self.config.language == "auto":
+            logger.info("🔍 Mode auto-détection OCR activé")
+            
+            # Vérifier le cache pour l'auto-détection
+            cache_key = self._generate_cache_key(image, "auto")
+            cached_results = self._load_from_cache(cache_key)
+            if cached_results is not None:
+                logger.info(f"Using cached auto-detection OCR results")
+                return cached_results
+            
+            # Effectuer l'auto-détection
+            detected_model, regions = self._auto_detect_best_ocr_model(image)
+            
+            processing_time = time.time() - start_time
+            logger.info(f"✅ Auto-détection terminée en {processing_time:.2f}s avec modèle {detected_model}")
+            
+            # Sauvegarder en cache
+            self._save_to_cache(cache_key, regions)
+            return regions
+        
+        # Mode classique avec langue spécifique
+        target_lang = self.config.language if self.config.language != "auto" else "fr"
+        
         # Retry logic with exponential backoff
         for attempt in range(1, self.config.max_attempts + 1):
             try:
-                logger.info(f"OCR attempt {attempt}/{self.config.max_attempts}")
+                logger.info(f"OCR attempt {attempt}/{self.config.max_attempts} with model {target_lang}")
                 
-                raw_results = self._perform_ocr_attempt(image)
-                regions = self._parse_ocr_results(raw_results)
+                # Utiliser le moteur OCR pour la langue spécifiée
+                ocr_engine = self.get_ocr_engine(target_lang)
+                try:
+                    # Essayer avec le nouveau format API
+                    raw_results = ocr_engine.ocr(image)
+                except TypeError as e:
+                    if 'cls' in str(e):
+                        # Fallback pour ancienne API
+                        raw_results = ocr_engine.ocr(image, cls=False)
+                    else:
+                        raise
+                
+                # Extraire les résultats de la première page
+                if raw_results and raw_results[0]:
+                    regions = self._parse_ocr_results(raw_results[0])
+                else:
+                    regions = []
                 
                 processing_time = time.time() - start_time
                 
@@ -357,7 +524,8 @@ class OCRService(OCRServiceInterface):
             error_msg += f". Last error: {last_exception}"
         
         logger.error(error_msg)
-        raise OCRError(error_msg)
+        # Return empty list instead of raising exception to allow graceful degradation
+        return []
     
     def cluster_text_regions(self, regions: List[TextRegion], margin_factor: float = 0.2) -> List[TextCluster]:
         """

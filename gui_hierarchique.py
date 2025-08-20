@@ -10,6 +10,7 @@ from tkinter import ttk
 import sys
 import threading
 import time
+import re
 from pathlib import Path
 from tkinter import filedialog, messagebox
 import datetime
@@ -17,7 +18,7 @@ import datetime
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent / "src"))
 
-from src.config import ApplicationConfig
+from src.config import ApplicationConfig, get_image_files_from_directory
 from src.pipeline import MangaTranslationPipeline
 
 class HierarchicalMangaTranslator:
@@ -27,6 +28,14 @@ class HierarchicalMangaTranslator:
         self.setup_variables()
         self.setup_ui()
         self.setup_pipeline()
+    
+    def natural_sort_key(self, filename: str):
+        """Génère une clé de tri naturel pour les noms de fichiers (page1, page2, ..., page10)."""
+        try:
+            return [int(text) if text.isdigit() else text.lower() 
+                   for text in re.split(r'(\d+)', filename)]
+        except Exception:
+            return [filename.lower()]
         
     def setup_window(self):
         """Configure la fenêtre principale."""
@@ -88,7 +97,17 @@ class HierarchicalMangaTranslator:
         self.output_dir = tk.StringVar(value="outputs")
         self.selected_model = tk.StringVar(value="gemma3:12b")  # Modèle par défaut
         self._last_model = "gemma3:12b"  # Pour détecter les changements
+        self.selected_ocr_filter_model = tk.StringVar(value="gemma3:12b")  # Modèle OCR filter
+        self._last_ocr_filter_model = "gemma3:12b"  # Pour détecter les changements
         self.enable_ocr_filter = tk.BooleanVar(value=False)  # Filtrage OCR désactivé par défaut
+        
+        # Langues de traduction (auto supprimé)
+        self.source_language = tk.StringVar(value="fr")   # Langue source (français par défaut)
+        self.target_language = tk.StringVar(value="fr")    # Langue cible
+        
+        # Modèle OCR sélectionné
+        self.selected_ocr_model = tk.StringVar(value="fr")  # Modèle OCR par défaut
+        
         self.current_context = ""  # Contexte détecté pour le manga sélectionné
         self.processing = False
         self.progress_var = tk.DoubleVar()
@@ -318,23 +337,23 @@ class HierarchicalMangaTranslator:
             if not manga_dirs:
                 structure_info += "❌ Aucun manga trouvé\n"
             else:
-                for manga_dir in sorted(manga_dirs, key=lambda x: x.name):
+                for manga_dir in sorted(manga_dirs, key=lambda x: self.natural_sort_key(x.name)):
                     manga_count += 1
                     structure_info += f"📚 {manga_dir.name}\n"
                     
                     chapter_dirs = [d for d in manga_dir.iterdir() if d.is_dir()]
-                    for chapter_dir in sorted(chapter_dirs, key=lambda x: x.name):
+                    for chapter_dir in sorted(chapter_dirs, key=lambda x: self.natural_sort_key(x.name)):
                         chapter_count += 1
                         
                         # Compter les images
-                        image_files = list(chapter_dir.glob("*.png")) + list(chapter_dir.glob("*.jpg"))
+                        image_files = get_image_files_from_directory(chapter_dir)
                         image_count = len(image_files)
                         total_images += image_count
                         
                         structure_info += f"  📖 {chapter_dir.name} ({image_count} images)\n"
                         
                         # Montrer quelques exemples d'images
-                        for i, img in enumerate(sorted(image_files)[:3]):
+                        for i, img in enumerate(sorted(image_files, key=lambda x: self.natural_sort_key(x.name))[:3]):
                             structure_info += f"    🖼️ {img.name}\n"
                         if image_count > 3:
                             structure_info += f"    ... et {image_count-3} autres\n"
@@ -419,7 +438,7 @@ class HierarchicalMangaTranslator:
                         continue
                         
                     # Vérifier qu'il y a des images
-                    image_files = list(chapter_dir.glob("*.png")) + list(chapter_dir.glob("*.jpg"))
+                    image_files = get_image_files_from_directory(chapter_dir)
                     if image_files:
                         # Créer le dossier manga dans cbz_output s'il n'existe pas
                         manga_cbz_dir = cbz_output_dir / manga_dir.name
@@ -570,7 +589,8 @@ class HierarchicalMangaTranslator:
         self.ocr_filter_check = ttk.Checkbutton(filter_frame, 
                                               text="Utiliser le LLM pour filtrer les artefacts OCR",
                                               variable=self.enable_ocr_filter,
-                                              style='Dark.TCheckbutton')
+                                              style='Dark.TCheckbutton',
+                                              command=self.on_ocr_filter_toggled)
         self.ocr_filter_check.pack(side="left", padx=(0, 10))
         
         # Info sur le filtrage
@@ -580,6 +600,127 @@ class HierarchicalMangaTranslator:
                               foreground=self.colors['text_secondary'],
                               font=('Segoe UI', 9))
         filter_info.pack(side="left")
+        
+        # OCR Filter model selection (shown only when filter is enabled)
+        ocr_model_frame = ttk.Frame(config_frame, style='Dark.TFrame')
+        ocr_model_frame.pack(fill="x", pady=(5, 0))
+        
+        ttk.Label(ocr_model_frame, text="    🤖 Modèle OCR Filter:", 
+                 style='Header.TLabel').pack(side="left", padx=(0, 10))
+        
+        self.ocr_filter_model_combo = ttk.Combobox(ocr_model_frame, textvariable=self.selected_ocr_filter_model,
+                                                   font=('Consolas', 11), width=30, state="readonly")
+        self.ocr_filter_model_combo.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        
+        # Bind pour détecter les changements de modèle OCR
+        self.ocr_filter_model_combo.bind('<<ComboboxSelected>>', self.on_ocr_filter_model_changed)
+        
+        ttk.Button(ocr_model_frame, text="🔄 Actualiser", 
+                  command=self.refresh_ocr_filter_models, style='Success.TButton').pack(side="right")
+        
+        # Store reference to frame for show/hide
+        self.ocr_model_frame = ocr_model_frame
+        
+        # Language selection
+        language_frame = ttk.Frame(config_frame, style='Dark.TFrame')
+        language_frame.pack(fill="x", pady=(10, 0))
+        
+        # Mapping des langues vers modèles OCR PaddleOCR (auto supprimé)
+        self.language_to_ocr_model = {
+            "fr": "fr",     # Français → OCR Latin (fr)
+            "en": "en",     # Anglais → OCR Anglais (en) 
+            "es": "fr",     # Espagnol → OCR Latin (fr)
+            "de": "fr",     # Allemand → OCR Latin (fr)
+            "it": "fr",     # Italien → OCR Latin (fr)
+            "pt": "fr",     # Portugais → OCR Latin (fr)
+            "ru": "fr",     # Russe → OCR Latin (fr) - peut détecter cyrillique
+            "ja": "japan",  # Japonais → OCR Japonais (japan)
+            "ko": "korean", # Coréen → OCR Coréen (korean)
+            "zh": "ch",     # Chinois → OCR Chinois (ch)
+            "ar": "fr",     # Arabe → OCR Latin (fr) - fallback
+            "hi": "fr",     # Hindi → OCR Latin (fr) - fallback
+            "th": "fr",     # Thaï → OCR Latin (fr) - fallback
+            "vi": "fr",     # Vietnamien → OCR Latin (fr)
+            "id": "fr",     # Indonésien → OCR Latin (fr)
+            "ms": "fr",     # Malaisien → OCR Latin (fr)
+            "tr": "fr",     # Turc → OCR Latin (fr)
+            "pl": "fr",     # Polonais → OCR Latin (fr)
+            "nl": "fr",     # Néerlandais → OCR Latin (fr)
+            "sv": "fr",     # Suédois → OCR Latin (fr)
+            "da": "fr",     # Danois → OCR Latin (fr)
+            "no": "fr",     # Norvégien → OCR Latin (fr)
+            "fi": "fr"      # Finnois → OCR Latin (fr)
+        }
+        
+        # Langues supportées (auto retiré, affichage propre)
+        self.supported_languages = {
+            "fr": "🇫🇷 Français", 
+            "en": "🇺🇸 Anglais",
+            "es": "🇪🇸 Espagnol", 
+            "de": "🇩🇪 Allemand",
+            "it": "🇮🇹 Italien",
+            "pt": "🇵🇹 Portugais",
+            "ru": "🇷🇺 Russe",
+            "ja": "🇯🇵 Japonais",
+            "ko": "🇰🇷 Coréen",
+            "zh": "🇨🇳 Chinois",
+            "ar": "🇸🇦 Arabe",
+            "hi": "🇮🇳 Hindi",
+            "th": "🇹🇭 Thaï",
+            "vi": "🇻🇳 Vietnamien",
+            "id": "🇮🇩 Indonésien",
+            "ms": "🇲🇾 Malaisien",
+            "tr": "🇹🇷 Turc",
+            "pl": "🇵🇱 Polonais",
+            "nl": "🇳🇱 Néerlandais",
+            "sv": "🇸🇪 Suédois",
+            "da": "🇩🇰 Danois",
+            "no": "🇳🇴 Norvégien",
+            "fi": "🇫🇮 Finnois"
+        }
+        
+        ttk.Label(language_frame, text="🌍 Langues de traduction:", 
+                 style='Header.TLabel').pack(side="left", padx=(0, 15))
+        
+        # Langue source
+        source_frame = ttk.Frame(language_frame, style='Dark.TFrame')
+        source_frame.pack(side="left", padx=(0, 15))
+        
+        ttk.Label(source_frame, text="De:", 
+                 style='Dark.TLabel').pack(side="top")
+        
+        self.source_language_combo = ttk.Combobox(source_frame, 
+                                                 font=('Segoe UI', 10), 
+                                                 width=20, 
+                                                 state="readonly")
+        self.source_language_combo['values'] = list(self.supported_languages.values())
+        self.source_language_combo.pack(side="top")
+        self.source_language_combo.bind('<<ComboboxSelected>>', self.on_source_language_changed)
+        
+        # Flèche
+        ttk.Label(language_frame, text="→", 
+                 style='Header.TLabel', 
+                 font=('Segoe UI', 16)).pack(side="left", padx=(5, 5))
+        
+        # Langue cible
+        target_frame = ttk.Frame(language_frame, style='Dark.TFrame')
+        target_frame.pack(side="left", padx=(0, 15))
+        
+        ttk.Label(target_frame, text="Vers:", 
+                 style='Dark.TLabel').pack(side="top")
+        
+        self.target_language_combo = ttk.Combobox(target_frame, 
+                                                 font=('Segoe UI', 10), 
+                                                 width=20, 
+                                                 state="readonly")
+        # Langues cibles (auto déjà retiré du dictionnaire principal)
+        self.target_language_combo['values'] = list(self.supported_languages.values())
+        self.target_language_combo.pack(side="top")
+        self.target_language_combo.bind('<<ComboboxSelected>>', self.on_target_language_changed)
+        
+        # Initialiser les valeurs par défaut (français par défaut au lieu d'auto)
+        self.source_language_combo.set(self.supported_languages["fr"])
+        self.target_language_combo.set(self.supported_languages["fr"])
         
         
     def create_hierarchical_section(self, parent):
@@ -719,6 +860,10 @@ class HierarchicalMangaTranslator:
             self.scan_cbz_structure()
             # Charger les modèles Ollama disponibles
             self.refresh_models()
+            self.refresh_ocr_filter_models()
+            
+            # Hide OCR model selector initially (since OCR filter is disabled by default)
+            self.ocr_model_frame.pack_forget()
             self.log("Interface hiérarchique initialisée ✨")
         except Exception as e:
             self.log(f"Erreur: {e}")
@@ -795,6 +940,73 @@ class HierarchicalMangaTranslator:
             self.log(f"❌ Erreur lors du vidage du cache: {e}")
             messagebox.showerror("Erreur", f"Erreur lors du vidage du cache: {e}")
     
+    def refresh_ocr_filter_models(self):
+        """Actualise la liste des modèles Ollama disponibles pour le filtrage OCR."""
+        try:
+            self.log("🔄 Recherche des modèles Ollama pour filtrage OCR...")
+            from src.core.translation_service import OllamaTranslationService
+            
+            models = OllamaTranslationService.get_model_names()
+            
+            if models and len(models) > 0:
+                self.ocr_filter_model_combo['values'] = models
+                current_model = self.selected_ocr_filter_model.get()
+                if current_model not in models:
+                    self.selected_ocr_filter_model.set(models[0])
+                self.log(f"Modèles OCR disponibles: {', '.join(models[:3])}" + 
+                        (f"..." if len(models) > 3 else ""))
+            else:
+                self.ocr_filter_model_combo['values'] = ["gemma3:12b"]
+                self.selected_ocr_filter_model.set("gemma3:12b")
+                self.log("Aucun modèle OCR - utilisez 'ollama pull <model>'")
+                
+        except Exception as e:
+            self.log(f"Erreur récupération modèles OCR: {e}")
+            self.ocr_filter_model_combo['values'] = ["gemma3:12b"]
+            self.selected_ocr_filter_model.set("gemma3:12b")
+    
+    def on_ocr_filter_toggled(self):
+        """Gère l'activation/désactivation du filtre OCR."""
+        enabled = self.enable_ocr_filter.get()
+        
+        # Show/hide OCR model selection based on filter enabled state
+        if enabled:
+            self.ocr_model_frame.pack(fill="x", pady=(5, 0))
+            # Refresh models if first time enabling
+            if not self.ocr_filter_model_combo['values']:
+                self.refresh_ocr_filter_models()
+        else:
+            self.ocr_model_frame.pack_forget()
+        
+        # Refresh preview
+        self.refresh_preview()
+        
+        self.log(f"Filtrage OCR: {'Activé' if enabled else 'Désactivé'}")
+    
+    def on_ocr_filter_model_changed(self, event=None):
+        """Gère le changement de modèle OCR filter."""
+        new_model = self.selected_ocr_filter_model.get()
+        self.log(f"🔄 Modèle OCR filter changé: {new_model}")
+        
+        # Update preview
+        self.refresh_preview()
+        
+        # Optionnel: Alerter sur l'impact du cache
+        from tkinter import messagebox
+        if hasattr(self, '_last_ocr_filter_model') and self._last_ocr_filter_model != new_model:
+            result = messagebox.askyesno(
+                "Changement de modèle OCR",
+                f"Modèle OCR filter changé: {new_model}\n\n"
+                "Cela peut affecter la qualité du filtrage des artéfacts OCR.\n"
+                "Continuer ?"
+            )
+            if not result:
+                # Revert to previous model
+                self.selected_ocr_filter_model.set(self._last_ocr_filter_model)
+                return
+        
+        self._last_ocr_filter_model = new_model
+    
     def on_model_changed(self, event=None):
         """Gère le changement de modèle."""
         new_model = self.selected_model.get()
@@ -813,6 +1025,51 @@ class HierarchicalMangaTranslator:
                 self.clear_translation_cache()
         
         self._last_model = new_model
+    
+    def _get_language_code_from_display(self, display_value):
+        """Convertit l'affichage de langue vers le code de langue."""
+        if not display_value or not hasattr(self, 'supported_languages'):
+            return None
+            
+        for code, display in self.supported_languages.items():
+            if display == display_value:
+                return code
+        return None
+    
+    def on_source_language_changed(self, event=None):
+        """Gère le changement de langue source et met à jour automatiquement le modèle OCR."""
+        display_value = self.source_language_combo.get()
+        language_code = self._get_language_code_from_display(display_value)
+        
+        if language_code:
+            # Mettre à jour la langue source
+            self.source_language.set(language_code)
+            
+            # Mapper automatiquement vers le modèle OCR approprié
+            ocr_model = self.language_to_ocr_model.get(language_code, "fr")
+            self.selected_ocr_model.set(ocr_model)
+            
+            self.log(f"🌍 Langue source changée: {display_value} (code: {language_code})")
+            self.log(f"🔍 Modèle OCR automatiquement sélectionné: {ocr_model}")
+            self.refresh_preview()
+        else:
+            self.log(f"⚠️ Code langue non trouvé pour: {display_value}")
+    
+    def on_target_language_changed(self, event=None):
+        """Gère le changement de langue cible."""
+        display_value = self.target_language_combo.get()
+        language_code = self._get_language_code_from_display(display_value)
+        
+        if language_code:
+            self.target_language.set(language_code)
+            self.log(f"🌍 Langue cible changée: {display_value} (code: {language_code})")
+            self.refresh_preview()
+        else:
+            self.log(f"⚠️ Code langue non trouvé pour: {display_value}")
+    
+    # Note: OCR model selection is now handled automatically through language selection
+    # The old _get_ocr_model_code_from_display and on_ocr_model_changed methods have been removed
+    # as OCR models are now automatically mapped from the selected source language
     
     def detect_context_for_selection(self):
         """Détecte le contexte pour les mangas sélectionnés."""
@@ -884,7 +1141,7 @@ class HierarchicalMangaTranslator:
                 return
             
             # Construire l'arbre hiérarchique
-            for manga_dir in sorted(manga_dirs, key=lambda x: x.name):
+            for manga_dir in sorted(manga_dirs, key=lambda x: self.natural_sort_key(x.name)):
                 manga_name = manga_dir.name
                 self.tree_data[manga_name] = {}
                 
@@ -893,12 +1150,12 @@ class HierarchicalMangaTranslator:
                 total_pages = 0
                 
                 chapters = [d for d in manga_dir.iterdir() if d.is_dir()]
-                for chapter_dir in sorted(chapters, key=lambda x: x.name):
+                for chapter_dir in sorted(chapters, key=lambda x: self.natural_sort_key(x.name)):
                     chapter_name = chapter_dir.name
                     chapter_count += 1
                     
                     # Compter images dans le chapitre
-                    image_files = list(chapter_dir.glob("*.jpg")) + list(chapter_dir.glob("*.png"))
+                    image_files = get_image_files_from_directory(chapter_dir)
                     page_count = len(image_files)
                     total_pages += page_count
                     
@@ -910,13 +1167,13 @@ class HierarchicalMangaTranslator:
                                             tags=("manga",))
                 
                 # Ajouter les chapitres
-                for chapter_name, image_files in sorted(self.tree_data[manga_name].items()):
+                for chapter_name, image_files in sorted(self.tree_data[manga_name].items(), key=lambda x: self.natural_sort_key(x[0])):
                     chapter_item = self.tree.insert(manga_item, "end", text=f"📖 {chapter_name}", 
                                                   values=("Chapitre", f"{len(image_files)} p", "Non sélectionné"),
                                                   tags=("chapter",))
                     
                     # Ajouter les images
-                    for image_file in sorted(image_files, key=lambda x: x.name):
+                    for image_file in sorted(image_files, key=lambda x: self.natural_sort_key(x.name)):
                         self.tree.insert(chapter_item, "end", text=f"🖼️ {image_file.name}", 
                                        values=("Image", "1", "Non sélectionné"),
                                        tags=("image",))
@@ -1051,8 +1308,23 @@ class HierarchicalMangaTranslator:
         preview += f"Source: {self.input_dir.get()}\n"
         preview += f"Sortie: {self.output_dir.get()}\n"
         preview += f"Modèle: {self.selected_model.get()}\n"
-        preview += f"Filtrage OCR: {'✅ Activé' if self.enable_ocr_filter.get() else '❌ Désactivé'}\n"
-        context_status = "✅ Détecté" if self.current_context else "❌ Non trouvé"
+        preview += f"Filtrage OCR: {'[ACTIVE]' if self.enable_ocr_filter.get() else '[DESACTIVE]'}\n"
+        if self.enable_ocr_filter.get():
+            preview += f"Modèle OCR Filter: {self.selected_ocr_filter_model.get()}\n"
+        
+        # Afficher les langues sélectionnées 
+        source_display = self.source_language_combo.get() if hasattr(self, 'source_language_combo') else "🇫🇷 Français"
+        target_display = self.target_language_combo.get() if hasattr(self, 'target_language_combo') else "🇫🇷 Français"
+        
+        # Afficher le modèle OCR sélectionné automatiquement
+        source_code = self._get_language_code_from_display(source_display)
+        ocr_model = self.language_to_ocr_model.get(source_code, 'fr') if source_code else 'fr'
+        ocr_display_name = {'fr': 'Latin', 'en': 'Anglais', 'ch': 'Chinois', 'japan': 'Japonais', 'korean': 'Coréen'}.get(ocr_model, ocr_model.upper())
+        
+        preview += f"Traduction: {source_display} → {target_display}\n"
+        preview += f"Modèle OCR: {ocr_display_name} (automatique)\n"
+        
+        context_status = "[DETECTE]" if self.current_context else "[NON TROUVE]"
         preview += f"Contexte manga: {context_status}\n\n"
         preview += f"Sélection:\n"
         preview += f"• {manga_count} manga(s) complets\n"
@@ -1123,13 +1395,63 @@ class HierarchicalMangaTranslator:
             self.config.translation.model = self.selected_model.get()
             self.log(f"Utilisation du modèle: {self.config.translation.model}")
             
+            # Mettre à jour le modèle OCR filter si activé
+            if self.enable_ocr_filter.get():
+                self.config.ocr_filter.model = self.selected_ocr_filter_model.get()
+                self.log(f"Utilisation du modèle OCR filter: {self.config.ocr_filter.model}")
+            else:
+                self.log("Filtrage OCR désactivé")
+            
+            # Mettre à jour les langues de traduction
+            # CORRECTION: Utiliser directement les valeurs des combos (qui sont les vraies valeurs affichées)
+            # au lieu de self.source_language et self.target_language qui peuvent être désynchronisées
+            source_display = self.source_language_combo.get() if hasattr(self, 'source_language_combo') else "🌐 Détection automatique"
+            target_display = self.target_language_combo.get() if hasattr(self, 'target_language_combo') else "🇫🇷 Français"
+            
+            self.log(f"DEBUG - Affichage combo source: '{source_display}'")
+            self.log(f"DEBUG - Affichage combo target: '{target_display}'")
+            
+            # Convertir les affichages vers les codes de langue
+            source_code = self._get_language_code_from_display(source_display)
+            target_code = self._get_language_code_from_display(target_display)
+            
+            self.log(f"DEBUG - Codes convertis: source='{source_code}', target='{target_code}'")
+            
+            if source_code:
+                self.config.translation.source_language = source_code
+            if target_code:
+                self.config.translation.target_language = target_code
+            
+            # Utiliser le modèle OCR automatiquement mappé depuis la langue source
+            ocr_model = self.selected_ocr_model.get() if hasattr(self, 'selected_ocr_model') else "fr"
+            
+            self.log(f"DEBUG - Modèle OCR automatiquement mappé: '{ocr_model}'")
+            
+            if ocr_model:
+                self.config.ocr.language = ocr_model
+                self.log(f"🔍 Modèle OCR configuré: {ocr_model}")
+            else:
+                self.log(f"⚠️ Modèle OCR non trouvé, utilisation du défaut: fr")
+                self.config.ocr.language = "fr"
+                
+            self.log(f"Configuration finale - Langues: {source_code} → {target_code}, OCR: {self.config.ocr.language}")
+            self.log(f"Sélection unifiée activée - Une seule sélection contrôle langue source + modèle OCR")
+            
             # Les autres chemins sont gérés automatiquement par le pipeline
             # basé sur base_output_dir (pas besoin de les définir explicitement)
             
+            # IMPORTANT: Créer le pipeline APRÈS avoir mis à jour la configuration
+            # pour s'assurer que les services utilisent les bonnes langues
             self.pipeline = MangaTranslationPipeline(
                 self.config, 
                 enable_ocr_filter=self.enable_ocr_filter.get()
             )
+            
+            # Vérification supplémentaire: afficher la config utilisée par le pipeline
+            self.log(f"CONFIG PIPELINE - Source: {self.pipeline.config.translation.source_language}, Target: {self.pipeline.config.translation.target_language}")
+            
+            # Reset stop flag for new processing
+            self.pipeline.reset_stop_flag()
             
             # Traitement de la sélection hiérarchique uniquement
             self._process_hierarchical_selection()
@@ -1141,6 +1463,9 @@ class HierarchicalMangaTranslator:
             
         finally:
             self.processing = False
+            # Reset pipeline stop flag for future use
+            if hasattr(self, 'pipeline') and self.pipeline:
+                self.pipeline.reset_stop_flag()
             self.root.after(0, lambda: self._update_ui_state(processing=False))
             self.root.after(0, lambda: self.progress_var.set(0))
             
@@ -1177,6 +1502,10 @@ class HierarchicalMangaTranslator:
             self.root.after(0, lambda p=progress: self.progress_var.set(p))
             
             try:
+                # Double check for stop request before processing
+                if not self.processing:
+                    return
+                    
                 results = self.pipeline.process_manga_series(manga_name)
                 success_count = sum(sum(1 for page in chapter.pages if page.success) for chapter in results)
                 total_count = sum(len(chapter.pages) for chapter in results)
@@ -1207,10 +1536,13 @@ class HierarchicalMangaTranslator:
             self.root.after(0, lambda p=progress: self.progress_var.set(p))
             
             try:
+                # Double check for stop request before processing
+                if not self.processing:
+                    return
+                    
                 chapter_path = Path(self.input_dir.get()) / manga_name / chapter_name
                 if chapter_path.exists():
-                    image_files = list(chapter_path.glob("*.jpg")) + list(chapter_path.glob("*.png"))
-                    image_files.sort()
+                    image_files = get_image_files_from_directory(chapter_path)
                     
                     if image_files:
                         result = self.pipeline.process_chapter(chapter_path, image_files)
@@ -1241,6 +1573,10 @@ class HierarchicalMangaTranslator:
             self.root.after(0, lambda p=progress: self.progress_var.set(p))
             
             try:
+                # Double check for stop request before processing
+                if not self.processing:
+                    return
+                    
                 # Trouver le chemin complet de l'image
                 parts = parent_info.split("/")
                 if len(parts) >= 2:
@@ -1273,6 +1609,11 @@ class HierarchicalMangaTranslator:
     def stop_translation(self):
         """Arrête la traduction."""
         self.processing = False
+        
+        # Also request stop from pipeline if it exists
+        if hasattr(self, 'pipeline') and self.pipeline:
+            self.pipeline.request_stop()
+            
         self.log("Arrêt demandé... ⏹️")
         
     def run(self):
@@ -1281,6 +1622,9 @@ class HierarchicalMangaTranslator:
             if self.processing:
                 if messagebox.askokcancel("Quitter", "Traduction en cours. Quitter?"):
                     self.processing = False
+                    # Also request stop from pipeline if it exists
+                    if hasattr(self, 'pipeline') and self.pipeline:
+                        self.pipeline.request_stop()
                     self.root.destroy()
             else:
                 self.root.destroy()

@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 
 import ollama
 
-from ..config import TranslationConfig
+from ..config import OCRFilterConfig
 from ..exceptions import TranslationError
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ class OllamaOCRFilterService(OCRFilterServiceInterface):
     en gardant seulement le vrai texte des mangas.
     """
     
-    def __init__(self, config: TranslationConfig):
+    def __init__(self, config: OCRFilterConfig):
         self.config = config
         self._last_request_time = 0.0
         self._min_request_interval = 1.0  # Minimum entre requêtes

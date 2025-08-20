@@ -44,7 +44,7 @@ The project follows a modular pipeline architecture with these core components:
 ### Key Directory Structure
 ```
 inputs/
-  scans/[manga-name]/[chapter]/page_*.jpg  # Input manga scans
+  scans/[manga-name]/[chapter]/page_*.*    # Input manga scans (jpg, png, webp, bmp, tiff)
   fonts/Komika Text-FontZillion/           # Font for text overlay
 outputs/
   ocr_outputs/          # Text region crops

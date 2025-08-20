@@ -9,15 +9,43 @@ from dataclasses import dataclass, field
 import logging
 
 
+# Supported image file extensions
+SUPPORTED_IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tiff']
+
+
+def get_image_files_from_directory(directory_path: Path) -> list[Path]:
+    """Get all supported image files from a directory with natural sorting."""
+    import re
+    
+    def natural_sort_key(filename: str):
+        try:
+            return [int(text) if text.isdigit() else text.lower() 
+                   for text in re.split(r'(\d+)', filename)]
+        except Exception:
+            return [filename.lower()]
+    
+    image_files = []
+    for ext in SUPPORTED_IMAGE_EXTENSIONS:
+        image_files.extend(directory_path.glob(f"*{ext}"))
+    return sorted(image_files, key=lambda p: natural_sort_key(p.name))
+
+
 @dataclass
 class OCRConfig:
     """OCR-specific configuration."""
-    language: str = "fr"
+    language: str = "fr"  # Langue par défaut (français pour textes latins)
     use_doc_orientation_classify: bool = False
     use_doc_unwarping: bool = False
     use_textline_orientation: bool = False
     min_confidence_score: float = 0.7
     max_attempts: int = 3
+    # Nouveaux paramètres pour la sélection manuelle
+    auto_detect_script: bool = False  # Auto-détection désactivée par défaut
+    fallback_models: list = None  # Liste des modèles à tester si auto-détection
+    
+    def __post_init__(self):
+        if self.fallback_models is None:
+            self.fallback_models = ["fr", "ch", "japan", "korean", "en"]
 
 
 @dataclass
@@ -28,6 +56,15 @@ class TranslationConfig:
     timeout_seconds: int = 120
     source_language: str = "auto"
     target_language: str = "fr"
+
+
+@dataclass
+class OCRFilterConfig:
+    """OCR filter-specific configuration."""
+    model: str = "gemma3:12b"  # Model for OCR artifact filtering
+    max_retries: int = 3
+    timeout_seconds: int = 60
+    enabled: bool = False
 
 
 @dataclass
@@ -62,6 +99,7 @@ class ApplicationConfig:
     """Main application configuration."""
     ocr: OCRConfig = field(default_factory=OCRConfig)
     translation: TranslationConfig = field(default_factory=TranslationConfig)
+    ocr_filter: OCRFilterConfig = field(default_factory=OCRFilterConfig)
     image_processing: ImageProcessingConfig = field(default_factory=ImageProcessingConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
     
