@@ -13,7 +13,10 @@
       "Bash(timeout:*)",
       "Bash(cp:*)",
       "Bash(del \"C:\\Users\\teo\\Desktop\\DEV\\TraductionBDV2\\test_stop_mechanism.py\")",
-      "Bash(del \"C:\\Users\\teo\\Desktop\\DEV\\TraductionBDV2\\test_italian_translation.py\")"
+      "Bash(del \"C:\\Users\\teo\\Desktop\\DEV\\TraductionBDV2\\test_italian_translation.py\")",
+      "Bash(dir \"C:\\Users\\teo\\Desktop\\DEV\\TraductionBDV2\\temp\\ocr_cache\"\" /B | findstr \"_fr.pkl \")",
+      "Bash(sed:*)",
+      "Bash(git checkout:*)"
     ],
     "deny": [],
     "ask": []

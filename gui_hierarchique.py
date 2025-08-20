@@ -101,8 +101,8 @@ class HierarchicalMangaTranslator:
         self._last_ocr_filter_model = "gemma3:12b"  # Pour détecter les changements
         self.enable_ocr_filter = tk.BooleanVar(value=False)  # Filtrage OCR désactivé par défaut
         
-        # Langues de traduction (auto supprimé)
-        self.source_language = tk.StringVar(value="fr")   # Langue source (français par défaut)
+        # Langues de traduction
+        self.source_language = tk.StringVar(value="auto")  # Langue source
         self.target_language = tk.StringVar(value="fr")    # Langue cible
         
         # Modèle OCR sélectionné
@@ -625,8 +625,9 @@ class HierarchicalMangaTranslator:
         language_frame = ttk.Frame(config_frame, style='Dark.TFrame')
         language_frame.pack(fill="x", pady=(10, 0))
         
-        # Mapping des langues vers modèles OCR PaddleOCR (auto supprimé)
+        # Mapping des langues vers modèles OCR PaddleOCR
         self.language_to_ocr_model = {
+            "auto": "fr",    # Auto-détection utilise français par défaut
             "fr": "fr",     # Français → OCR Latin (fr)
             "en": "en",     # Anglais → OCR Anglais (en) 
             "es": "fr",     # Espagnol → OCR Latin (fr)
@@ -652,8 +653,9 @@ class HierarchicalMangaTranslator:
             "fi": "fr"      # Finnois → OCR Latin (fr)
         }
         
-        # Langues supportées (auto retiré, affichage propre)
+        # Langues supportées (affichage propre sans mention OCR)
         self.supported_languages = {
+            "auto": "🌐 Détection automatique",
             "fr": "🇫🇷 Français", 
             "en": "🇺🇸 Anglais",
             "es": "🇪🇸 Espagnol", 
@@ -713,13 +715,14 @@ class HierarchicalMangaTranslator:
                                                  font=('Segoe UI', 10), 
                                                  width=20, 
                                                  state="readonly")
-        # Langues cibles (auto déjà retiré du dictionnaire principal)
-        self.target_language_combo['values'] = list(self.supported_languages.values())
+        # Pour la langue cible, on retire "auto" qui n'a pas de sens
+        target_languages = {k: v for k, v in self.supported_languages.items() if k != "auto"}
+        self.target_language_combo['values'] = list(target_languages.values())
         self.target_language_combo.pack(side="top")
         self.target_language_combo.bind('<<ComboboxSelected>>', self.on_target_language_changed)
         
-        # Initialiser les valeurs par défaut (français par défaut au lieu d'auto)
-        self.source_language_combo.set(self.supported_languages["fr"])
+        # Initialiser les valeurs par défaut
+        self.source_language_combo.set(self.supported_languages["auto"])
         self.target_language_combo.set(self.supported_languages["fr"])
         
         
@@ -1313,6 +1316,8 @@ class HierarchicalMangaTranslator:
             preview += f"Modèle OCR Filter: {self.selected_ocr_filter_model.get()}\n"
         
         # Afficher les langues sélectionnées 
+        source_display = self.source_language_combo.get() if hasattr(self, 'source_language_combo') else "🌐 Détection automatique"
+# Afficher les langues sélectionnées 
         source_display = self.source_language_combo.get() if hasattr(self, 'source_language_combo') else "🇫🇷 Français"
         target_display = self.target_language_combo.get() if hasattr(self, 'target_language_combo') else "🇫🇷 Français"
         
