@@ -5,14 +5,10 @@ Translation service with robust error handling and rate limiting.
 import logging
 import time
 import json
-import ast
 import re
 import subprocess
-import os
 from typing import Dict, List, Optional, Any
 from abc import ABC, abstractmethod
-import hashlib
-import pickle
 from pathlib import Path
 
 import ollama
@@ -51,104 +47,12 @@ class OllamaTranslationService(TranslationServiceInterface):
     - Comprehensive logging and monitoring
     """
     
-    def __init__(self, config: TranslationConfig, enable_caching: bool = True, cache_dir: Optional[Path] = None):
+    def __init__(self, config: TranslationConfig):
         self.config = config
-        self.enable_caching = enable_caching
-        self.cache_dir = cache_dir or Path("temp/translation_cache")
         self._last_request_time = 0.0
         self._min_request_interval = 1.0  # Minimum seconds between requests
         
-        if enable_caching:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-        
         logger.info(f"TranslationService initialized with model: {config.model}")
-    
-    def _generate_cache_key(self, texts: List[str], source_lang: str, target_lang: str, context: Optional[str] = None) -> str:
-        """Generate a unique cache key for a translation request including model and context."""
-        context_part = context or "no_context"
-        content = f"{texts}_{source_lang}_{target_lang}_{self.config.model}_{context_part}"
-        return hashlib.sha256(content.encode()).hexdigest()
-    
-    def _load_from_cache(self, cache_key: str) -> Optional[List[TranslationResult]]:
-        """Load translation results from cache."""
-        if not self.enable_caching:
-            return None
-        
-        cache_file = self.cache_dir / f"{cache_key}.pkl"
-        if cache_file.exists():
-            try:
-                with open(cache_file, 'rb') as f:
-                    results = pickle.load(f)
-                logger.debug(f"Loaded translation results from cache: {cache_key}")
-                return results
-            except Exception as e:
-                logger.warning(f"Failed to load cache file {cache_file}: {e}")
-        
-        return None
-    
-    def _save_to_cache(self, cache_key: str, results: List[TranslationResult]) -> None:
-        """Save translation results to cache."""
-        if not self.enable_caching:
-            return
-        
-        cache_file = self.cache_dir / f"{cache_key}.pkl"
-        try:
-            with open(cache_file, 'wb') as f:
-                pickle.dump(results, f)
-            logger.debug(f"Saved translation results to cache: {cache_key}")
-        except Exception as e:
-            logger.warning(f"Failed to save cache file {cache_file}: {e}")
-    
-    def clear_cache_for_model(self, model_name: str = None) -> None:
-        """Clear cache entries for a specific model or current model."""
-        if not self.enable_caching:
-            return
-            
-        target_model = model_name or self.config.model
-        cleared_count = 0
-        
-        try:
-            for cache_file in self.cache_dir.glob("*.pkl"):
-                try:
-                    # Charger le fichier cache pour vérifier le modèle
-                    with open(cache_file, 'rb') as f:
-                        results = pickle.load(f)
-                    
-                    # Vérifier si c'est le bon modèle à nettoyer
-                    if results and len(results) > 0 and hasattr(results[0], 'model_used'):
-                        if results[0].model_used == target_model:
-                            cache_file.unlink()
-                            cleared_count += 1
-                            
-                except Exception:
-                    # Si on ne peut pas lire le fichier, on le supprime
-                    cache_file.unlink()
-                    cleared_count += 1
-                    continue
-                    
-            if cleared_count > 0:
-                logger.info(f"Cache nettoyé: {cleared_count} fichiers supprimés pour le modèle {target_model}")
-            else:
-                logger.info(f"Aucun cache à nettoyer pour le modèle {target_model}")
-                
-        except Exception as e:
-            logger.warning(f"Erreur lors du nettoyage du cache: {e}")
-    
-    def clear_all_cache(self) -> None:
-        """Clear all cache files."""
-        if not self.enable_caching:
-            return
-            
-        try:
-            cleared_count = 0
-            for cache_file in self.cache_dir.glob("*.pkl"):
-                cache_file.unlink()
-                cleared_count += 1
-                
-            logger.info(f"Cache complètement nettoyé: {cleared_count} fichiers supprimés")
-            
-        except Exception as e:
-            logger.warning(f"Erreur lors du nettoyage complet du cache: {e}")
     
     def _rate_limit(self) -> None:
         """Apply rate limiting between requests."""
@@ -221,14 +125,36 @@ class OllamaTranslationService(TranslationServiceInterface):
         if context:
             context_part = f"\n{context}\n\n"
         
+        # prompt = (
+        #     f"You translate text from {source_lang_full} to {target_lang_full} in a natural and fluent style for webtoon/manga dialogue."
+        #     f"{context_part}"
+        #     "Instructions: Translate each text naturally and fluently."
+        #     "If you cannot translate a text, leave it as-is. "
+        #     f"Texts to translate: {json.dumps(cleaned_texts, ensure_ascii=False)}\n\n"
+        #     "IMPORTANT: Return your response in this EXACT JSON format:\n"
+        #     + f'{{"translations": [array of {len(cleaned_texts)} translated strings]}}\n'
+        #     "Do not return just the array - wrap it in an object with the 'translations' key."
+        # )
         prompt = (
-            f"You translate text from {source_lang_full} to {target_lang_full} in a natural and fluent style for webtoon/manga dialogue."
-            f"{context_part}"
-            "Instructions: ONLY output a JSON list containing the translations of the given texts, in natural and fluent dialogue. "
-            "Do not add explanations, notes, line breaks, or extra formatting. Remove or ignore any OCR artifacts. "
-            "If you cannot translate a text, leave it as-is. "
-            f"Texts to translate: {json.dumps(cleaned_texts, ensure_ascii=False)}"
-        )
+        f"You are a professional translator specializing in webtoon and manga dialogue. "
+        f"Your task is to translate text from {source_lang_full} to {target_lang_full} "
+        "in a natural, fluent, and engaging way that feels authentic to native speakers. "
+        "Do not translate word-for-word. Instead, prioritize readability, tone, and natural dialogue flow. "
+        "You may rephrase, adapt, or slightly rewrite expressions so the result sounds like real speech in the target language. "
+        "If needed, you can invent small connectors or slight adjustments to make the text feel smooth and coherent, "
+        "but do not add entirely new meaning that changes the story. "
+        f"{context_part}"
+        "Instructions: "
+        "- Translate each text naturally and fluently. "
+        "- Maintain the original intention, tone, and character personality. "
+        "- Make sure each part is understandable, well-articulated, and flows as if it were originally written in the target language. "
+        "- If a text cannot be translated (e.g. name, onomatopoeia), leave it as-is. "
+        f"Texts to translate: {json.dumps(cleaned_texts, ensure_ascii=False)}\n\n"
+        "IMPORTANT: Return your response in this EXACT JSON format:\n"
+        + f'{{"translations": [array of {len(cleaned_texts)} translated strings]}}\n'
+        "Do not return just the array - wrap it in an object with the 'translations' key."
+    )
+
         
         # Build the system prompt with context awareness
         context_awareness = ""
@@ -237,7 +163,7 @@ class OllamaTranslationService(TranslationServiceInterface):
         
         system_prompt = (
             f"You are a professional translator specializing in manga/webtoon dialogue from {source_lang_full} to {target_lang_full}. "
-            f"ONLY output a JSON list containing the translations. The list must have exactly {len(cleaned_texts)} elements. "
+            'ONLY output valid JSON in this format: ' + f'{{"translations": [array of exactly {len(cleaned_texts)} translated strings]}}. '
             f"Use natural, conversational language appropriate for comic dialogue.{context_awareness}"
         )
         
@@ -266,44 +192,23 @@ class OllamaTranslationService(TranslationServiceInterface):
         response = re.sub(r'```\s*$', '', response)
         response = response.strip()
         
-        # Strategy 1: Try JSON parsing
+        # Parse JSON avec format structuré obligatoire
         try:
-            translations = json.loads(response)
-            if isinstance(translations, list) and len(translations) == expected_count:
-                return [str(t) for t in translations]
-        except json.JSONDecodeError:
-            logger.debug("JSON parsing failed, trying ast.literal_eval")
-        
-        # Strategy 2: Try ast.literal_eval
-        try:
-            translations = ast.literal_eval(response)
-            if isinstance(translations, list) and len(translations) == expected_count:
-                return [str(t) for t in translations]
-        except (ValueError, SyntaxError):
-            logger.debug("ast.literal_eval failed, trying regex extraction")
-        
-        # Strategy 3: Try to extract list using regex
-        list_match = re.search(r'\[(.*?)\]', response, re.DOTALL)
-        if list_match:
-            try:
-                list_content = list_match.group(1)
-                # Try to parse as comma-separated quoted strings
-                items = re.findall(r'["\']([^"\']*)["\']', list_content)
-                if len(items) == expected_count:
-                    return items
-            except Exception:
-                pass
-        
-        # Strategy 4: Split by lines if response looks like a line-separated list
-        lines = [line.strip() for line in response.split('\n') if line.strip()]
-        if len(lines) == expected_count:
-            return lines
-        
-        # Strategy 5: If single text expected and no list format found
-        if expected_count == 1:
-            return [response]
-        
-        raise TranslationError(f"Failed to parse translation response: {response[:200]}...")
+            parsed_json = json.loads(response)
+            
+            # Vérifier que c'est un dictionnaire avec la clé "translations"
+            if isinstance(parsed_json, dict) and 'translations' in parsed_json:
+                translations = parsed_json['translations']
+                if isinstance(translations, list) and len(translations) == expected_count:
+                    print(f"✅ Format structuré détecté: {{\"translations\": [...]}}")
+                    return [str(t) for t in translations]
+                else:
+                    raise TranslationError(f"La clé 'translations' doit contenir une liste de {expected_count} éléments, reçu: {len(translations) if isinstance(translations, list) else type(translations)}")
+            else:
+                raise TranslationError(f"Format JSON incorrect - clé 'translations' manquante dans: {list(parsed_json.keys()) if isinstance(parsed_json, dict) else type(parsed_json)}")
+                
+        except json.JSONDecodeError as e:
+            raise TranslationError(f"Réponse JSON invalide: {e}")
     
     def _perform_translation_request(self, prompt: str, system_prompt: str) -> str:
         """Perform a single translation request."""
@@ -356,25 +261,24 @@ class OllamaTranslationService(TranslationServiceInterface):
         
         self._validate_texts(texts)
         
-        # Check cache first
-        cache_key = self._generate_cache_key(texts, source_lang, target_lang, context)
-        cached_results = self._load_from_cache(cache_key)
-        if cached_results is not None:
-            logger.info(f"Using cached translation results (cache_key: {cache_key[:12]}...)")
-            return cached_results
-        
         context_info = f" (with context: {len(context)} chars)" if context else ""
         logger.info(f"Translating {len(texts)} texts from {source_lang} to {target_lang}{context_info}")
+        
+        # Log des textes à traduire avant construction du prompt
+        print(f"\n🌍 === TEXTES À TRADUIRE ===")
+        for i, text in enumerate(texts):
+            print(f"   📝 Texte {i}: '{text}'")
+        print(f"🌍 === FIN TEXTES À TRADUIRE ===\n")
         
         prompt, system_prompt = self._build_translation_prompt(texts, source_lang, target_lang, context)
         
         # DEBUG: Affichage des prompts pour debug
-        print(f"\n🤖 === DEBUG: PROMPTS ENVOYÉS AU LLM ===")
+        print(f"\n🤖 === PROMPTS ENVOYÉS AU LLM DE TRADUCTION ===")
         print(f"📋 SYSTEM PROMPT:")
         print(f"   {system_prompt}")
         print(f"💬 USER PROMPT:")
         print(f"   {prompt}")
-        print(f"🤖 === FIN DEBUG PROMPTS ===\n")
+        print(f"🤖 === FIN PROMPTS TRADUCTION ===\n")
         
         last_exception = None
         
@@ -388,13 +292,21 @@ class OllamaTranslationService(TranslationServiceInterface):
                 
                 translations = self._parse_translation_response(response, len(texts))
                 
+                # Log des traductions reçues
+                print(f"\n✅ === TRADUCTIONS REÇUES DU LLM ===")
+                for i, translation in enumerate(translations):
+                    print(f"   📝 Traduction {i}: '{translation}'")
+                print(f"✅ === FIN TRADUCTIONS REÇUES ===\n")
+                
                 # Create TranslationResult objects
                 processing_time = time.time() - start_time
                 results = []
                 
-                for original, translated in zip(texts, translations):
+                print(f"\n📝 === TRADUCTIONS FINALES ===")
+                for i, (original, translated) in enumerate(zip(texts, translations)):
                     # Convert to uppercase for manga style (configurable)
                     final_translation = translated.upper()
+                    print(f"   🔄 '{original}' → '{final_translation}'")
                     
                     results.append(TranslationResult(
                         original_text=original,
@@ -403,9 +315,9 @@ class OllamaTranslationService(TranslationServiceInterface):
                         processing_time=processing_time / len(texts),
                         model_used=self.config.model
                     ))
+                print(f"📝 === FIN TRADUCTIONS FINALES ===\n")
                 
                 logger.info(f"Translation successful in {processing_time:.2f}s")
-                self._save_to_cache(cache_key, results)
                 return results
             
             except Exception as e:

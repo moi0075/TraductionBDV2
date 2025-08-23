@@ -19,7 +19,6 @@ class MangaContextService:
     """
     
     def __init__(self):
-        self._context_cache: Dict[str, str] = {}
         logger.info("MangaContextService initialized")
     
     def find_context_file(self, manga_dir: Path) -> Optional[Path]:
@@ -89,7 +88,7 @@ class MangaContextService:
     
     def get_manga_context(self, manga_dir: Path) -> Optional[str]:
         """
-        Récupère le contexte d'un manga (avec cache).
+        Récupère le contexte d'un manga.
         
         Args:
             manga_dir: Chemin vers le dossier du manga
@@ -97,23 +96,13 @@ class MangaContextService:
         Returns:
             Contexte du manga ou None si non trouvé
         """
-        manga_name = manga_dir.name
-        
-        # Vérifier le cache
-        if manga_name in self._context_cache:
-            logger.debug(f"Using cached context for {manga_name}")
-            return self._context_cache[manga_name]
-        
         # Chercher le fichier de contexte
         context_file = self.find_context_file(manga_dir)
         if not context_file:
-            self._context_cache[manga_name] = None
             return None
         
         # Charger le contexte
         context = self.load_context(context_file)
-        self._context_cache[manga_name] = context
-        
         return context
     
     def format_context_for_translation(self, context: str) -> str:
@@ -164,22 +153,3 @@ Use this context to provide more accurate and contextually appropriate translati
         
         return self.format_context_for_translation(context)
     
-    def clear_cache(self):
-        """Vide le cache des contextes."""
-        self._context_cache.clear()
-        logger.info("Context cache cleared")
-    
-    def get_cache_info(self) -> Dict[str, Any]:
-        """
-        Obtient des informations sur le cache des contextes.
-        
-        Returns:
-            Dict avec les stats du cache
-        """
-        cached_mangas = [name for name, context in self._context_cache.items() if context is not None]
-        
-        return {
-            "total_entries": len(self._context_cache),
-            "cached_contexts": len(cached_mangas),
-            "cached_mangas": cached_mangas
-        }

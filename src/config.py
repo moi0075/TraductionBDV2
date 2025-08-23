@@ -105,7 +105,6 @@ class ApplicationConfig:
     
     # Application settings
     log_level: str = "DEBUG"
-    enable_caching: bool = True
     parallel_processing: bool = False
     max_workers: int = 4
     
@@ -160,8 +159,6 @@ class ApplicationConfig:
         # Application settings
         if env_log_level := os.getenv("LOG_LEVEL"):
             config.log_level = env_log_level.upper()
-        if env_caching := os.getenv("ENABLE_CACHING"):
-            config.enable_caching = env_caching.lower() in ("true", "1", "yes")
         
         return config
     

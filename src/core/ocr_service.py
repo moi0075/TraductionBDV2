@@ -6,8 +6,6 @@ import logging
 import time
 from typing import List, Optional, Tuple, Dict
 from pathlib import Path
-import hashlib
-import pickle
 from abc import ABC, abstractmethod
 
 import numpy as np
@@ -48,14 +46,9 @@ class OCRService(OCRServiceInterface):
     - Comprehensive logging and monitoring
     """
     
-    def __init__(self, config: OCRConfig, enable_caching: bool = True, cache_dir: Optional[Path] = None):
+    def __init__(self, config: OCRConfig):
         self.config = config
-        self.enable_caching = enable_caching
-        self.cache_dir = cache_dir or Path("temp/ocr_cache")
         self._ocr_engines = {}  # Cache des moteurs OCR par langue
-        
-        if enable_caching:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
         
         logger.info(f"OCRService initialized with config: {config}")
     
@@ -203,43 +196,6 @@ class OCRService(OCRServiceInterface):
             results = ocr_engine.ocr(image, cls=False)
             regions = self._parse_ocr_results(results[0] if results and results[0] else [])
             return "fr", regions
-    
-    def _generate_cache_key(self, image: np.ndarray, lang: str = None) -> str:
-        """Generate a unique cache key for an image and language."""
-        image_hash = hashlib.sha256(image.tobytes()).hexdigest()
-        config_hash = hashlib.sha256(str(self.config).encode()).hexdigest()
-        lang_hash = lang or self.config.language
-        return f"{image_hash}_{config_hash}_{lang_hash}"
-    
-    def _load_from_cache(self, cache_key: str) -> Optional[List[TextRegion]]:
-        """Load OCR results from cache."""
-        if not self.enable_caching:
-            return None
-        
-        cache_file = self.cache_dir / f"{cache_key}.pkl"
-        if cache_file.exists():
-            try:
-                with open(cache_file, 'rb') as f:
-                    results = pickle.load(f)
-                logger.debug(f"Loaded OCR results from cache: {cache_key}")
-                return results
-            except Exception as e:
-                logger.warning(f"Failed to load cache file {cache_file}: {e}")
-        
-        return None
-    
-    def _save_to_cache(self, cache_key: str, results: List[TextRegion]) -> None:
-        """Save OCR results to cache."""
-        if not self.enable_caching:
-            return
-        
-        cache_file = self.cache_dir / f"{cache_key}.pkl"
-        try:
-            with open(cache_file, 'wb') as f:
-                pickle.dump(results, f)
-            logger.debug(f"Saved OCR results to cache: {cache_key}")
-        except Exception as e:
-            logger.warning(f"Failed to save cache file {cache_file}: {e}")
     
     def _validate_image(self, image: np.ndarray) -> None:
         """Validate input image."""
@@ -441,25 +397,11 @@ class OCRService(OCRServiceInterface):
         start_time = time.time()
         self._validate_image(image)
         
-        # Check cache first
-        cache_key = self._generate_cache_key(image)
-        cached_results = self._load_from_cache(cache_key)
-        if cached_results is not None:
-            logger.info(f"Using cached OCR results for image (cache_key: {cache_key[:12]}...)")
-            return cached_results
-        
         last_exception = None
         
         # Auto-detection de script activée
         if self.config.auto_detect_script and self.config.language == "auto":
             logger.info("🔍 Mode auto-détection OCR activé")
-            
-            # Vérifier le cache pour l'auto-détection
-            cache_key = self._generate_cache_key(image, "auto")
-            cached_results = self._load_from_cache(cache_key)
-            if cached_results is not None:
-                logger.info(f"Using cached auto-detection OCR results")
-                return cached_results
             
             # Effectuer l'auto-détection
             detected_model, regions = self._auto_detect_best_ocr_model(image)
@@ -467,8 +409,6 @@ class OCRService(OCRServiceInterface):
             processing_time = time.time() - start_time
             logger.info(f"✅ Auto-détection terminée en {processing_time:.2f}s avec modèle {detected_model}")
             
-            # Sauvegarder en cache
-            self._save_to_cache(cache_key, regions)
             return regions
         
         # Mode classique avec langue spécifique
@@ -501,7 +441,6 @@ class OCRService(OCRServiceInterface):
                 
                 if regions:
                     logger.info(f"OCR successful: {len(regions)} regions detected in {processing_time:.2f}s")
-                    self._save_to_cache(cache_key, regions)
                     return regions
                 else:
                     logger.warning(f"No text regions detected in attempt {attempt}")

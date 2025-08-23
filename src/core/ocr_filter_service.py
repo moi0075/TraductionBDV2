@@ -54,56 +54,133 @@ class OllamaOCRFilterService(OCRFilterServiceInterface):
     
     def _build_filter_prompt(self, clusters: List[Dict[str, Any]]) -> tuple[str, str]:
         """Build the filtering prompt in English for better LLM performance."""
-        # Prepare clusters as JSON for the LLM
-        clusters_json = json.dumps(clusters, ensure_ascii=False, indent=2)
+        # Log du texte envoyé au filtrage
+        print(f"\n🔍 === FILTRAGE OCR - TEXTES ENVOYÉS AU LLM ===")
+        texts_to_analyze = []
+        for i, cluster in enumerate(clusters):
+            text = cluster.get('text', '')
+            confidence = cluster.get('confidence', 0)
+            print(f"   📝 Cluster {i}: '{text}' (confiance: {confidence:.2f})")
+            texts_to_analyze.append(text)
+        print(f"🔍 === FIN TEXTES ENVOYÉS AU LLM FILTRAGE ===\n")
         
-        # Main prompt in English
+        # Prepare simple text list for the LLM
+        texts_json = json.dumps(texts_to_analyze, ensure_ascii=False, indent=2)
+        cluster_count = len(clusters)
+        
+        # Main prompt in English - Format JSON structuré simplifié
         prompt = f"""You are an assistant specialized in filtering real text from OCR artifacts in manga images.
 
-Here is a list of clusters in JSON format:
-{clusters_json}
+Here is a list of {cluster_count} texts extracted from manga:
+{texts_json}
 
-For each cluster, add a new field "is_real_text":
-- TRUE if it's real text (dialogue, narration, etc.)
-- FALSE if it's an artifact (e.g., "00", "##", "G", "3", isolated symbols, noise, etc.)
+For each text, determine if it's real text or an OCR artifact:
 
-Return only the complete JSON with the new field added, no other explanation."""
+✅ KEEP AS "true" - REAL TEXT (even if messy):
+- Any dialogue, even with weird capitalization: "I'm nOT SuRE", "NEVERTHELESS"  
+- Incomplete sentences (normal in manga): "EMPLOYEES CAPABLE OF PROTECTING YOU"
+- Conversational text with punctuation: "WE DON'T HAVE ANY"
+- Names, places, emotions: "NAMGOONG FAMILY", "ARGH!", "Hmm..."
+- Any coherent words or phrases, even if cut off or strangely formatted
+
+❌ REJECT AS "false" - ONLY TRUE ARTIFACTS:
+- Single meaningless characters: "G", "3", "#", "@" 
+- Pure numbers without context: "00", "123", "01"
+- Repetitive symbols: "##", "***", "---"
+- OCR noise: random character combinations like "xQp", "kj3"
+- Page numbers alone: "1", "27" (unless part of dialogue)
+
+CRITICAL: Manga dialogue is often informal, cut off, or weirdly formatted - this is NORMAL and should be KEPT!
+Only reject obvious OCR errors and meaningless symbols.
+
+IMPORTANT: Return your response in this EXACT JSON format:
+{{"filtered_clusters": [list of exactly {cluster_count} boolean strings: "true" or "false"]}}
+
+The list must have exactly {cluster_count} elements in the same order as the input texts."""
         
-        # System prompt in English
-        system_prompt = """You are an expert in filtering OCR artifacts for manga. 
-You precisely identify real text (dialogue, narration) and remove artifacts.
-Respond ONLY with valid JSON, no other text."""
+        # System prompt in English - Format JSON structuré
+        system_prompt = f"""You are an expert in filtering OCR artifacts for manga dialogue and text.
+
+KEY PRINCIPLE: KEEP ALL REAL DIALOGUE, even if messy or incomplete - manga text is naturally informal!
+
+ONLY reject true OCR artifacts:
+- Isolated symbols/characters with no meaning
+- Random number sequences  
+- Repetitive symbol patterns
+- Garbled character combinations
+
+DO NOT reject:
+- Dialogue with mixed capitalization (very common in manga)
+- Incomplete sentences or phrases (normal in speech bubbles)
+- Emotional expressions, names, or conversational text
+- Any text that could reasonably be dialogue or narration
+
+Be LIBERAL with keeping text - when in doubt, KEEP IT.
+
+Respond ONLY with valid JSON in this format: {{"filtered_clusters": [array of exactly {cluster_count} "true"/"false" strings]}}, no other text."""
         
         return prompt, system_prompt
     
-    def _parse_filter_response(self, response: str, original_count: int) -> List[Dict[str, Any]]:
-        """Parse la réponse du LLM pour extraire les clusters filtrés."""
+    def _parse_filter_response(self, response: str, original_clusters: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Parse la réponse du LLM pour extraire les décisions de filtrage et reconstruire les clusters."""
         response = response.strip()
+        
+        # Debug: Afficher la réponse brute
+        print(f"\n🔍 DEBUG FILTRAGE - Réponse brute du LLM:")
+        print(f"'{response}'")
+        print(f"🔍 DEBUG FILTRAGE - Longueur: {len(response)} caractères\n")
         
         # Nettoyer la réponse
         response = response.replace('```json', '').replace('```', '').strip()
         
         try:
             # Parser le JSON
-            filtered_clusters = json.loads(response)
+            parsed_json = json.loads(response)
             
-            if not isinstance(filtered_clusters, list):
-                raise TranslationError("La réponse n'est pas une liste JSON")
+            print(f"🔍 DEBUG FILTRAGE - Type JSON parsé: {type(parsed_json)}")
+            if isinstance(parsed_json, dict):
+                print(f"🔍 DEBUG FILTRAGE - Clés dict: {list(parsed_json.keys())}")
             
-            if len(filtered_clusters) != original_count:
-                logger.warning(f"Nombre de clusters différent: {len(filtered_clusters)} vs {original_count}")
+            # Si c'est un dictionnaire, chercher la clé attendue
+            if isinstance(parsed_json, dict):
+                # Chercher la clé spécifique "filtered_clusters"
+                if 'filtered_clusters' in parsed_json:
+                    filter_decisions = parsed_json['filtered_clusters']
+                    print(f"✅ Format structuré détecté: {{\"filtered_clusters\": [...]}}")
+                else:
+                    print(f"❌ Clé 'filtered_clusters' manquante dans: {list(parsed_json.keys())}")
+                    raise TranslationError(f"Format JSON incorrect - clé 'filtered_clusters' manquante: {list(parsed_json.keys())}")
+            else:
+                raise TranslationError(f"Format JSON incorrect - dictionnaire attendu, reçu: {type(parsed_json)}")
             
-            # Vérifier que chaque cluster a le champ is_real_text
-            for i, cluster in enumerate(filtered_clusters):
-                if 'is_real_text' not in cluster:
-                    logger.warning(f"Cluster {i} manque le champ 'is_real_text', défini à False")
-                    cluster['is_real_text'] = False
+            if len(filter_decisions) != len(original_clusters):
+                logger.warning(f"Nombre de décisions différent: {len(filter_decisions)} vs {len(original_clusters)}")
+            
+            # Reconstruire les clusters avec le champ is_real_text
+            filtered_clusters = []
+            for i, (cluster, decision) in enumerate(zip(original_clusters, filter_decisions)):
+                # Copier le cluster original
+                new_cluster = cluster.copy()
+                
+                # Convertir la décision en boolean
+                if isinstance(decision, str):
+                    is_real = decision.lower() == "true"
+                elif isinstance(decision, bool):
+                    is_real = decision
+                else:
+                    logger.warning(f"Décision invalide pour cluster {i}: {decision}, définie à False")
+                    is_real = False
+                
+                new_cluster['is_real_text'] = is_real
+                filtered_clusters.append(new_cluster)
+                
+                print(f"🔍 Cluster {i}: '{cluster.get('text', '')}' → {'GARDÉ' if is_real else 'REJETÉ'}")
             
             return filtered_clusters
             
         except json.JSONDecodeError as e:
             logger.error(f"Erreur parsing JSON: {e}")
-            logger.error(f"Réponse: {response[:200]}...")
+            logger.error(f"Réponse complète: {response}")
             raise TranslationError(f"Réponse JSON invalide: {e}")
     
     def _perform_filter_request(self, prompt: str, system_prompt: str) -> str:
@@ -169,12 +246,22 @@ Respond ONLY with valid JSON, no other text."""
                 logger.debug(f"Réponse filtrage: {response[:200]}...")
                 
                 # Parser la réponse
-                filtered_clusters = self._parse_filter_response(response, len(clusters))
+                filtered_clusters = self._parse_filter_response(response, clusters)
                 
-                # Compter les vrais textes
-                real_text_count = sum(1 for cluster in filtered_clusters if cluster.get('is_real_text', False))
+                # Log des résultats du filtrage
+                print(f"\n🧹 === RÉSULTATS DU FILTRAGE OCR ===")
+                real_text_count = 0
+                for cluster in filtered_clusters:
+                    is_real = cluster.get('is_real_text', False)
+                    text = cluster.get('text', '')
+                    if is_real:
+                        print(f"   ✅ GARDÉ: '{text}'")
+                        real_text_count += 1
+                    else:
+                        print(f"   ❌ REJETÉ: '{text}' (artefact)")
+                print(f"🧹 === FIN RÉSULTATS FILTRAGE: {real_text_count}/{len(clusters)} gardés ===\n")
+                
                 processing_time = time.time() - start_time
-                
                 logger.info(f"Filtrage réussi en {processing_time:.2f}s: {real_text_count}/{len(clusters)} clusters gardés")
                 
                 return filtered_clusters

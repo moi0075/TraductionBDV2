@@ -102,11 +102,11 @@ class HierarchicalMangaTranslator:
         self.enable_ocr_filter = tk.BooleanVar(value=False)  # Filtrage OCR désactivé par défaut
         
         # Langues de traduction
-        self.source_language = tk.StringVar(value="auto")  # Langue source
+        self.source_language = tk.StringVar(value="en")  # Langue source par défaut
         self.target_language = tk.StringVar(value="fr")    # Langue cible
         
         # Modèle OCR sélectionné
-        self.selected_ocr_model = tk.StringVar(value="fr")  # Modèle OCR par défaut
+        self.selected_ocr_model = tk.StringVar(value="en")  # Modèle OCR par défaut
         
         self.current_context = ""  # Contexte détecté pour le manga sélectionné
         self.processing = False
@@ -631,7 +631,6 @@ class HierarchicalMangaTranslator:
         
         # Mapping des langues vers modèles OCR PaddleOCR
         self.language_to_ocr_model = {
-            "auto": "fr",    # Auto-détection utilise français par défaut
             "fr": "fr",     # Français → OCR Latin (fr)
             "en": "en",     # Anglais → OCR Anglais (en) 
             "es": "fr",     # Espagnol → OCR Latin (fr)
@@ -659,7 +658,6 @@ class HierarchicalMangaTranslator:
         
         # Langues supportées (affichage propre sans mention OCR)
         self.supported_languages = {
-            "auto": "🌐 Détection automatique",
             "fr": "🇫🇷 Français", 
             "en": "🇺🇸 Anglais",
             "es": "🇪🇸 Espagnol", 
@@ -719,14 +717,13 @@ class HierarchicalMangaTranslator:
                                                  font=('Segoe UI', 10), 
                                                  width=20, 
                                                  state="readonly")
-        # Pour la langue cible, on retire "auto" qui n'a pas de sens
-        target_languages = {k: v for k, v in self.supported_languages.items() if k != "auto"}
-        self.target_language_combo['values'] = list(target_languages.values())
+        # Pour la langue cible, toutes les langues sont disponibles
+        self.target_language_combo['values'] = list(self.supported_languages.values())
         self.target_language_combo.pack(side="top")
         self.target_language_combo.bind('<<ComboboxSelected>>', self.on_target_language_changed)
         
         # Initialiser les valeurs par défaut
-        self.source_language_combo.set(self.supported_languages["auto"])
+        self.source_language_combo.set(self.supported_languages["en"])  # Anglais par défaut
         self.target_language_combo.set(self.supported_languages["fr"])
         
         
@@ -1321,9 +1318,7 @@ class HierarchicalMangaTranslator:
             preview += f"Modèle OCR Filter: {self.selected_ocr_filter_model.get()}\n"
         
         # Afficher les langues sélectionnées 
-        source_display = self.source_language_combo.get() if hasattr(self, 'source_language_combo') else "🌐 Détection automatique"
-# Afficher les langues sélectionnées 
-        source_display = self.source_language_combo.get() if hasattr(self, 'source_language_combo') else "🇫🇷 Français"
+        source_display = self.source_language_combo.get() if hasattr(self, 'source_language_combo') else "🇺🇸 Anglais"
         target_display = self.target_language_combo.get() if hasattr(self, 'target_language_combo') else "🇫🇷 Français"
         
         # Afficher le modèle OCR sélectionné automatiquement
@@ -1415,7 +1410,7 @@ class HierarchicalMangaTranslator:
             # Mettre à jour les langues de traduction
             # CORRECTION: Utiliser directement les valeurs des combos (qui sont les vraies valeurs affichées)
             # au lieu de self.source_language et self.target_language qui peuvent être désynchronisées
-            source_display = self.source_language_combo.get() if hasattr(self, 'source_language_combo') else "🌐 Détection automatique"
+            source_display = self.source_language_combo.get() if hasattr(self, 'source_language_combo') else "🇺🇸 Anglais"
             target_display = self.target_language_combo.get() if hasattr(self, 'target_language_combo') else "🇫🇷 Français"
             
             self.log(f"DEBUG - Affichage combo source: '{source_display}'")

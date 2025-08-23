@@ -96,11 +96,6 @@ Examples:
         help="Number of worker threads for parallel processing"
     )
     
-    parser.add_argument(
-        "--no-cache",
-        action="store_true",
-        help="Disable caching for OCR and translation"
-    )
     
     parser.add_argument(
         "--ocr-model",
@@ -152,8 +147,6 @@ def load_configuration(args: argparse.Namespace) -> ApplicationConfig:
     if args.workers:
         config.max_workers = args.workers
     
-    if args.no_cache:
-        config.enable_caching = False
     
     if args.ocr_model:
         config.ocr.language = args.ocr_model
@@ -196,7 +189,6 @@ def perform_dry_run(config: ApplicationConfig, series_name: Optional[str] = None
     logger.info(f"Translation model: {config.translation.model}")
     logger.info(f"Parallel processing: {config.parallel_processing}")
     logger.info(f"Max workers: {config.max_workers}")
-    logger.info(f"Caching enabled: {config.enable_caching}")
     
     from .core import FileManager
     file_manager = FileManager(config.paths.base_input_dir.parent)

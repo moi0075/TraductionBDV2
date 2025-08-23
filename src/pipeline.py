@@ -56,17 +56,9 @@ class MangaTranslationPipeline:
         self._stop_requested = False  # Flag for stopping processing
         
         # Initialize services
-        self.ocr_service = OCRService(
-            config.ocr,
-            enable_caching=config.enable_caching,
-            cache_dir=config.paths.temp_dir / "ocr_cache"
-        )
+        self.ocr_service = OCRService(config.ocr)
         
-        self.translation_service = OllamaTranslationService(
-            config.translation,
-            enable_caching=config.enable_caching,
-            cache_dir=config.paths.temp_dir / "translation_cache"
-        )
+        self.translation_service = OllamaTranslationService(config.translation)
         
         # OCR filter service (optionnel)
         self.ocr_filter_service = None
@@ -177,7 +169,14 @@ class MangaTranslationPipeline:
                 self.config.image_processing.cluster_margin_factor
             )
             
-            print(f"🔍 OCR DÉTECTÉ {len(clusters)} CLUSTERS dans {image_path.name}")
+            print(f"\n📋 === CLUSTERS OCR DÉTECTÉS dans {image_path.name} ===")
+            if clusters:
+                for cluster in clusters:
+                    print(f"   🔤 Cluster {cluster.cluster_id}: '{cluster.combined_text}' (confiance: {cluster.average_confidence:.2f})")
+            else:
+                print(f"   ❌ Aucun cluster détecté")
+            print(f"📋 === FIN CLUSTERS OCR: {len(clusters)} clusters ===\n")
+            
             print(f"🔍 DEBUG - Après OCR, modèle utilisé: {self.ocr_service.config.language}")
             
             if not clusters:
