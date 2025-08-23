@@ -316,11 +316,7 @@ class OllamaTranslationService(TranslationServiceInterface):
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt}
                 ],
-                options={
-                    "temperature": 0.3,  # Lower temperature for more consistent translations
-                    "top_p": 0.9,
-                    "top_k": 40
-                }
+                format='json'
             )
             
             if not response or 'message' not in response:

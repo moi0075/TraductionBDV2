@@ -605,6 +605,7 @@ class HierarchicalMangaTranslator:
         ocr_model_frame = ttk.Frame(config_frame, style='Dark.TFrame')
         ocr_model_frame.pack(fill="x", pady=(5, 0))
         
+        
         ttk.Label(ocr_model_frame, text="    🤖 Modèle OCR Filter:", 
                  style='Header.TLabel').pack(side="left", padx=(0, 10))
         
@@ -624,6 +625,9 @@ class HierarchicalMangaTranslator:
         # Language selection
         language_frame = ttk.Frame(config_frame, style='Dark.TFrame')
         language_frame.pack(fill="x", pady=(10, 0))
+        
+        # Store reference to language frame for positioning
+        self.language_frame = language_frame
         
         # Mapping des langues vers modèles OCR PaddleOCR
         self.language_to_ocr_model = {
@@ -974,7 +978,8 @@ class HierarchicalMangaTranslator:
         
         # Show/hide OCR model selection based on filter enabled state
         if enabled:
-            self.ocr_model_frame.pack(fill="x", pady=(5, 0))
+            # Pack le sélecteur OCR filter AVANT la section des langues
+            self.ocr_model_frame.pack(fill="x", pady=(5, 0), before=self.language_frame)
             # Refresh models if first time enabling
             if not self.ocr_filter_model_combo['values']:
                 self.refresh_ocr_filter_models()

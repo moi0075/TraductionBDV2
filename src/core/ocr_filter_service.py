@@ -64,14 +64,14 @@ Here is a list of clusters in JSON format:
 {clusters_json}
 
 For each cluster, add a new field "is_real_text":
-- TRUE if it's real text (dialogue, thoughts, onomatopoeia, narration, etc.)
+- TRUE if it's real text (dialogue, narration, etc.)
 - FALSE if it's an artifact (e.g., "00", "##", "G", "3", isolated symbols, noise, etc.)
 
 Return only the complete JSON with the new field added, no other explanation."""
         
         # System prompt in English
         system_prompt = """You are an expert in filtering OCR artifacts for manga. 
-You precisely identify real text (dialogue, narration, onomatopoeia) and remove artifacts.
+You precisely identify real text (dialogue, narration) and remove artifacts.
 Respond ONLY with valid JSON, no other text."""
         
         return prompt, system_prompt
@@ -117,11 +117,7 @@ Respond ONLY with valid JSON, no other text."""
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt}
                 ],
-                options={
-                    "temperature": 0.1,  # Très basse température pour consistance
-                    "top_p": 0.9,
-                    "top_k": 40
-                }
+                format='json'
             )
             
             if not response or 'message' not in response:
