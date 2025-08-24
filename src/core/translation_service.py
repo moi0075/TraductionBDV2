@@ -264,8 +264,8 @@ class OllamaTranslationService(TranslationServiceInterface):
         context_info = f" (with context: {len(context)} chars)" if context else ""
         logger.info(f"Translating {len(texts)} texts from {source_lang} to {target_lang}{context_info}")
         
-        # Log des textes à traduire avant construction du prompt
-        print(f"\n🌍 === TEXTES À TRADUIRE ===")
+        # Log des textes à traduire (pas de filtrage par longueur ici, fait dans le pipeline)
+        print(f"\n🌍 === TEXTES À TRADUIRE (déjà filtrés par le pipeline) ===")
         for i, text in enumerate(texts):
             print(f"   📝 Texte {i}: '{text}'")
         print(f"🌍 === FIN TEXTES À TRADUIRE ===\n")
@@ -304,7 +304,7 @@ class OllamaTranslationService(TranslationServiceInterface):
                 
                 print(f"\n📝 === TRADUCTIONS FINALES ===")
                 for i, (original, translated) in enumerate(zip(texts, translations)):
-                    # Convert to uppercase for manga style (configurable)
+                    # Convert to uppercase for manga style
                     final_translation = translated.upper()
                     print(f"   🔄 '{original}' → '{final_translation}'")
                     

@@ -252,24 +252,39 @@ class MangaTranslationPipeline:
                     error_message="Processing stopped before translation"
                 )
             
-            # Step 4: Translate text clusters with context
-            translations = self._translate_clusters(clusters, context)
+            # Step 4: Filter clusters by length before processing
+            print(f"\n📏 === FILTRAGE PRINCIPAL PAR LONGUEUR (≤3 caractères) ===")
+            filtered_clusters = []
             
-            # Step 5: Generate text overlays (in memory)
-            print(f"🎨 GÉNÉRATION DES OVERLAYS POUR {len(clusters)} CLUSTERS")
+            for cluster in clusters:
+                text_length = len(cluster.combined_text.strip())
+                if text_length <= 3:
+                    print(f"   ❌ CLUSTER {cluster.cluster_id} REJETÉ (longueur {text_length}): '{cluster.combined_text}'")
+                    # Ne pas ajouter aux clusters filtrés
+                else:
+                    print(f"   ✅ CLUSTER {cluster.cluster_id} GARDÉ (longueur {text_length}): '{cluster.combined_text}'")
+                    filtered_clusters.append(cluster)
+            
+            print(f"📏 === FIN FILTRAGE PRINCIPAL: {len(clusters) - len(filtered_clusters)}/{len(clusters)} rejetés ===\n")
+            
+            # Step 5: Translate filtered clusters only
+            translations = self._translate_clusters(filtered_clusters, context)
+            
+            # Step 6: Generate text overlays (in memory) only for filtered clusters
+            print(f"🎨 GÉNÉRATION DES OVERLAYS POUR {len(filtered_clusters)} CLUSTERS FILTRÉS")
             font_path = self.config.get_font_path()
             print(f"📝 POLICE UTILISÉE: {font_path}")
             overlay_images = self.image_processor.generate_text_overlays_memory(
-                patch_images, clusters, translations, font_path,
+                patch_images, filtered_clusters, translations, font_path,
                 font_size=self.config.image_processing.text_overlay_font_size,
                 margin=self.config.image_processing.text_overlay_margin
             )
             print(f"✅ {len(overlay_images)} OVERLAYS GÉNÉRÉS")
             
-            # Step 6: Composite final image (in memory)
+            # Step 7: Composite final image (in memory) with filtered clusters only
             print(f"🖼️ COMPOSITION FINALE AVEC {len(overlay_images)} OVERLAYS")
             final_image_array = self.image_processor.composite_final_image_memory(
-                image_array, clusters, overlay_images, translations
+                image_array, filtered_clusters, overlay_images, translations
             )
             print(f"✅ IMAGE FINALE COMPOSÉE")
             
@@ -278,15 +293,15 @@ class MangaTranslationPipeline:
             
             processing_time = time.time() - page_start_time
             
-            # Update statistics
-            self.stats.total_text_regions += sum(len(cluster.text_regions) for cluster in clusters)
-            self.stats.total_clusters += len(clusters)
+            # Update statistics (using filtered clusters only)
+            self.stats.total_text_regions += sum(len(cluster.text_regions) for cluster in filtered_clusters)
+            self.stats.total_clusters += len(filtered_clusters)
             
             logger.info(f"Successfully processed {image_path.name} in {processing_time:.2f}s")
             
             return ProcessingResult(
                 image_path=image_path,
-                text_clusters=clusters,
+                text_clusters=filtered_clusters,  # Return only filtered clusters
                 translations=translations,
                 processing_time=processing_time,
                 success=True
@@ -317,12 +332,17 @@ class MangaTranslationPipeline:
             print(f"  - Cluster {cluster.cluster_id}: '{cluster.combined_text}'")
         
         try:
-            # Extract texts from clusters
+            # Extract texts from clusters (déjà filtrés dans _process_single_page)
             texts = [cluster.combined_text for cluster in clusters]
             
-            # DEBUG: Afficher les langues utilisées pour la traduction
             print(f"🔤 DEBUG PIPELINE - Langues utilisées: {self.config.translation.source_language} → {self.config.translation.target_language}")
             print(f"🔍 DEBUG PIPELINE - Modèle OCR configuré: {self.config.ocr.language}")
+            print(f"📝 PIPELINE - {len(texts)} textes à traduire (déjà filtrés)")
+            
+            # Si aucun texte à traduire
+            if not texts:
+                print("❌ AUCUN TEXTE À TRADUIRE")
+                return {}
             
             # Perform batch translation with context
             translation_results = self.translation_service.translate_batch(
@@ -340,6 +360,7 @@ class MangaTranslationPipeline:
                 translations[cluster.cluster_id] = result
                 print(f"📝 CLUSTER {cluster.cluster_id} TRADUIT: '{result.translated_text}'")
             
+            print(f"🔄 MAPPING FINAL: {len(translations)} résultats totaux")
             return translations
         
         except TranslationError as e:

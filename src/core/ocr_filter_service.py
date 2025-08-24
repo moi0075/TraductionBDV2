@@ -227,11 +227,41 @@ Respond ONLY with valid JSON in this format: {{"filtered_clusters": [array of ex
             logger.info("Aucun cluster à filtrer")
             return []
         
-        start_time = time.time()
-        logger.info(f"Filtrage de {len(clusters)} clusters OCR...")
+        # Filtre par longueur de cluster (≤3 caractères rejetés)
+        print(f"\n📏 === FILTRAGE PAR LONGUEUR (≤3 caractères) ===")
+        length_filtered_clusters = []
+        rejected_by_length = 0
         
-        # Construire le prompt
-        prompt, system_prompt = self._build_filter_prompt(clusters)
+        for i, cluster in enumerate(clusters):
+            text = cluster.get('text', '').strip()
+            text_length = len(text)
+            
+            if text_length <= 3:
+                print(f"   ❌ REJETÉ (longueur {text_length}): '{text}'")
+                rejected_by_length += 1
+                # Marquer comme non-réel mais garder dans la liste
+                new_cluster = cluster.copy()
+                new_cluster['is_real_text'] = False
+                length_filtered_clusters.append(new_cluster)
+            else:
+                print(f"   ✅ GARDÉ (longueur {text_length}): '{text}'")
+                length_filtered_clusters.append(cluster)
+        
+        print(f"📏 === FIN FILTRAGE LONGUEUR: {rejected_by_length}/{len(clusters)} rejetés ===\n")
+        
+        start_time = time.time()
+        logger.info(f"Filtrage de {len(length_filtered_clusters)} clusters OCR (après filtre longueur)...")
+        
+        # Construire le prompt seulement pour les clusters non-rejetés par longueur
+        clusters_for_llm = [c for c in length_filtered_clusters if not c.get('is_real_text') == False]
+        
+        # Si tous les clusters ont été rejetés par longueur, retourner directement
+        if not clusters_for_llm:
+            logger.info("Tous les clusters ont été rejetés par le filtre de longueur")
+            return length_filtered_clusters
+        
+        # Construire le prompt pour les clusters restants
+        prompt, system_prompt = self._build_filter_prompt(clusters_for_llm)
         
         # Retry logic
         max_retries = self.config.max_retries
@@ -245,8 +275,21 @@ Respond ONLY with valid JSON in this format: {{"filtered_clusters": [array of ex
                 response = self._perform_filter_request(prompt, system_prompt)
                 logger.debug(f"Réponse filtrage: {response[:200]}...")
                 
-                # Parser la réponse
-                filtered_clusters = self._parse_filter_response(response, clusters)
+                # Parser la réponse seulement pour les clusters envoyés au LLM
+                llm_filtered_clusters = self._parse_filter_response(response, clusters_for_llm)
+                
+                # Fusionner avec les clusters rejetés par longueur
+                filtered_clusters = []
+                llm_index = 0
+                
+                for cluster in length_filtered_clusters:
+                    if cluster.get('is_real_text') == False:
+                        # Cluster déjà rejeté par longueur
+                        filtered_clusters.append(cluster)
+                    else:
+                        # Cluster traité par le LLM
+                        filtered_clusters.append(llm_filtered_clusters[llm_index])
+                        llm_index += 1
                 
                 # Log des résultats du filtrage
                 print(f"\n🧹 === RÉSULTATS DU FILTRAGE OCR ===")
